@@ -1,0 +1,16 @@
+{
+  "name": "@connkit/e2e",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test:browser": "node --test --test-timeout=60000 --test-force-exit buzzer.test.ts"
+  },
+  "devDependencies": {
+    "@connkit/example-buzzer": "workspace:*",
+    "@connkit/server": "workspace:*",
+    "@types/node": "catalog:",
+    "playwright": "catalog:",
+    "typescript": "catalog:"
+  }
+}
