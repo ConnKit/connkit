@@ -16,9 +16,18 @@
     </section>
     <section>
       <p id="status" role="status">Starting…</p>
-      <button id="open" disabled>Open round</button>
+      <p id="note"></p>
+      <div class="actions">
+        <button id="open" disabled>Open round</button>
+        <button id="cancel" class="quiet" disabled>Cancel round</button>
+      </div>
+      <label class="option"><input id="compensate" type="checkbox"> Allow for each phone's network delay</label>
       <h2>Players: <span id="count">0</span></h2>
       <ul id="players"></ul>
+      <div class="actions">
+        <button id="save" class="quiet" disabled>Save rounds</button>
+        <button id="end" class="quiet" disabled>End room</button>
+      </div>
     </section>
   </main>
   <script type="module" src="host.js"></script>

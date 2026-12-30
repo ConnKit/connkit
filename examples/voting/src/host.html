@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Voting host</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="host">
+  <main>
+    <section>
+      <p>Scan, or enter the code at <span id="link">…</span></p>
+      <p id="code" aria-label="Room code">······</p>
+      <div id="qr" role="img" aria-label="QR code for the voting page"></div>
+      <p>Connected: <span id="count">0</span></p>
+    </section>
+    <section>
+      <form id="form">
+        <label>Question <input id="title" required maxlength="80" value="Which round next?"></label>
+        <label>Choices, one per line <textarea id="choices" required rows="4">Music
+History
+Science</textarea></label>
+        <button id="ask" disabled>Ask</button>
+      </form>
+      <div id="question" hidden>
+        <h1 id="asked"></h1>
+        <ol id="results"></ol>
+        <button id="close">Close voting</button>
+      </div>
+      <p id="status" role="status">Starting…</p>
+      <button id="end" class="quiet" disabled>End room</button>
+    </section>
+  </main>
+  <script type="module" src="host.js"></script>
+</body>
+</html>

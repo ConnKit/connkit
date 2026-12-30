@@ -11,7 +11,8 @@
     "check": "turbo run build typecheck test",
     "test:browser": "turbo run test:browser",
     "test:packages": "pnpm build && bash tests/packages.sh",
-    "buzzer": "turbo run build --filter=@connkit/example-buzzer --filter=@connkit/server --output-logs=errors-only && node apps/local/dist/cli.js serve examples/buzzer/dist"
+    "buzzer": "turbo run build --filter=@connkit/example-buzzer --filter=@connkit/server --output-logs=errors-only && node apps/local/dist/cli.js serve examples/buzzer/dist",
+    "voting": "turbo run build --filter=@connkit/example-voting --filter=@connkit/server --output-logs=errors-only && node apps/local/dist/cli.js serve examples/voting/dist"
   },
   "devDependencies": {
     "turbo": "2.11.18"
