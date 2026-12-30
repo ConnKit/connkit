@@ -15,10 +15,11 @@ Leave LGS operational. Build the platform in a new workspace when implementation
 | packages/store-sqlite | Persistence for the local relay. The memory store is part of `packages/core`, whose tests need one. |
 | apps/local | Open-source CLI, static assets, discovery and single relay |
 | examples/buzzer, voting, cards, suggestions | Independent static apps with no server modules |
-| hosted/api, relay, dashboard, usage | Managed allocation, relay runtime, operator tools and accounting |
+| packages/transport | HTTP discovery and WebSocket handling that the local and the managed server share. Internal. |
+| `ConnKit/hosted`, a private repository | Managed allocation, relay runtime, owner console, operator commands and accounting, in one process until M5 |
 | tests/conformance, faults, load | Cross-runtime fixtures, failure injection and reproducible traffic |
 
-Keep dependency direction toward protocol and core. The SDK cannot import server packages. Local builds must install and run without hosted code or credentials. Decide separate public/private repositories before external contributions.
+Keep dependency direction toward protocol and core. The SDK cannot import server packages. Local builds must install and run without hosted code or credentials. The managed service is in a private repository that includes this one as a submodule.
 
 ## M0 — Validate the transport decision
 
@@ -77,6 +78,8 @@ Keep dependency direction toward protocol and core. The SDK cannot import server
 - Build deployment, backup restore, incident response, credential rotation and snapshot deletion runbooks. Document customer-visible data retention and limitations.
 
 **Gate** — Deploy two static apps on independent origins. Verify accounting isolation, concurrent same-code sessions, no private keys in bundles and bounded anonymous use. Restore a backup in staging.
+
+**Status** — Implemented and [tested on one machine](results/m4.md). **The gate is open**: nothing is deployed, and there is no staging environment to restore into. That needs a hosting provider and a domain. Periods for keeping data and the limits of the beta are proposed, not decided.
 
 ## M5 — Multi-node operation
 
