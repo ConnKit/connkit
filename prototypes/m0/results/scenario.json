@@ -1,0 +1,119 @@
+{
+  "environment": {
+    "recordedAt": "2026-12-30T18:04:11.558Z",
+    "commit": "fa438e5cbfe37c2d343b329de5e046a318b8582f",
+    "sourceModified": false,
+    "cpu": "QEMU Virtual CPU version 2.5+",
+    "cores": 4,
+    "memoryGiB": 8,
+    "kernel": "6.12.122+deb13-amd64",
+    "node": "v26.15.1",
+    "dependencies": {
+      "@colyseus/core": "0.18.31",
+      "@colyseus/schema": "5.0.53",
+      "@colyseus/sdk": "0.18.11",
+      "@colyseus/ws-transport": "0.18.6",
+      "express": "5.3.0",
+      "msgpackr": "2.1.6",
+      "ws": "8.23.4"
+    },
+    "devDependencies": {
+      "@types/express": "5.0.6",
+      "@types/node": "26.6.12",
+      "@types/ws": "8.18.2",
+      "esbuild": "0.28.2",
+      "playwright": "1.66.1",
+      "typescript": "7.1.2"
+    }
+  },
+  "ws": {
+    "passed": true,
+    "browser": "Chromium 161.0.8219.4",
+    "round1Inputs": [
+      {
+        "from": "p3",
+        "round": 1,
+        "id": "plain-1",
+        "seq": 1,
+        "receivedAt": 532.763
+      },
+      {
+        "from": "p2",
+        "round": 1,
+        "id": "6c18d263349a-1",
+        "seq": 2,
+        "receivedAt": 564.806
+      },
+      {
+        "from": "p1",
+        "round": 1,
+        "id": "080721ecaec5-1",
+        "seq": 3,
+        "receivedAt": 566.392
+      }
+    ],
+    "winner": "p3",
+    "privateReplies": {
+      "p1": 0,
+      "p2": 0,
+      "p3": 1
+    },
+    "wifi": {
+      "detectedMs": 3784,
+      "resumedMs": 3781,
+      "sameIdentity": true,
+      "replayedPresses": 0
+    },
+    "lan": {
+      "isSecureContext": false,
+      "randomUUID": "undefined",
+      "getRandomValues": "function"
+    },
+    "foreignRequests": 0
+  },
+  "colyseus": {
+    "passed": true,
+    "browser": "Chromium 161.0.8219.4",
+    "round1Inputs": [
+      {
+        "from": "p3",
+        "round": 1,
+        "id": "plain-1",
+        "seq": 1,
+        "receivedAt": 447.976
+      },
+      {
+        "from": "p2",
+        "round": 1,
+        "id": "810f8c9e1ed0-1",
+        "seq": 2,
+        "receivedAt": 477.184
+      },
+      {
+        "from": "p1",
+        "round": 1,
+        "id": "48c6a5e48143-1",
+        "seq": 3,
+        "receivedAt": 477.365
+      }
+    ],
+    "winner": "p3",
+    "privateReplies": {
+      "p1": 0,
+      "p2": 0,
+      "p3": 1
+    },
+    "wifi": {
+      "detectedMs": 3781,
+      "resumedMs": 3784,
+      "sameIdentity": true,
+      "replayedPresses": 0
+    },
+    "lan": {
+      "isSecureContext": false,
+      "randomUUID": "undefined",
+      "getRandomValues": "function"
+    },
+    "foreignRequests": 0
+  }
+}

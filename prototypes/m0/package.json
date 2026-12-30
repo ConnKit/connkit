@@ -1,0 +1,38 @@
+{
+  "name": "connkit-m0-transport",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Throwaway M0 transport comparison. Not published and not a dependency of any @connkit package.",
+  "engines": { "node": ">=24" },
+  "packageManager": "pnpm@12.25.1",
+  "scripts": {
+    "typecheck": "tsc",
+    "build": "node src/tools/build.ts",
+    "test": "node --test --test-timeout=20000 --test-force-exit test/*.test.ts",
+    "fixtures:python": "python3 -I test/fixtures_check.py",
+    "browsers": "playwright install chromium-headless-shell",
+    "scenario": "pnpm build && bash src/tools/offline.sh node src/tools/scenario.ts",
+    "faults": "node src/tools/faults.ts",
+    "measure": "pnpm build && node src/tools/measure.ts",
+    "check": "pnpm typecheck && pnpm test && pnpm fixtures:python",
+    "m0": "pnpm check && (pnpm faults & faults=$!; pnpm scenario && wait $faults) && pnpm measure"
+  },
+  "dependencies": {
+    "@colyseus/core": "0.18.31",
+    "@colyseus/schema": "5.0.53",
+    "@colyseus/sdk": "0.18.11",
+    "@colyseus/ws-transport": "0.18.6",
+    "express": "5.3.0",
+    "msgpackr": "2.1.6",
+    "ws": "8.23.4"
+  },
+  "devDependencies": {
+    "@types/express": "5.0.6",
+    "@types/node": "26.6.12",
+    "@types/ws": "8.18.2",
+    "esbuild": "0.28.2",
+    "playwright": "1.66.1",
+    "typescript": "7.1.2"
+  }
+}

@@ -28,6 +28,8 @@ Keep dependency direction toward protocol and core. The SDK cannot import server
 
 **Gate** — Choose the smallest implementation satisfying static pages, directed routing, transport-independent fixtures and offline operation. The working assumption is ws. Document any incompatible requirements before freezing v1.
 
+**Outcome** — `ws` with JSON text frames. See [ADR 0001](decisions/0001-transport.md) for evidence, limitations and the questions to settle in M1.
+
 ## M1 — Ship the first local vertical slice
 
 | Change | Deliverable | Verification |
@@ -124,7 +126,8 @@ Pilot one test event behind a per-session transport flag. Compare final totals, 
 
 ## Decisions to revisit
 
-- Before implementation, select repository location and confirm transport through M0.
+- Before implementation, select repository location. Transport was [confirmed in M0](decisions/0001-transport.md).
 - Before publishing, verify control of the npm organization, choose a domain and select an open-source license.
 - Before private beta, validate recovery credential UX, data retention, threat model and practical limits.
+- After venue tests over WSS, consider an HTTP fallback for networks that block WebSockets. Add it behind the transport adapter only if a meaningful share of phones cannot connect. It must keep the v1 frames, ordering and resume rules. It is not planned for any current milestone.
 - Before audience launch, decide whether universal join routing, native bindings or multiple regions are justified by pilots.
