@@ -2,8 +2,11 @@ import { isObject } from "./json.ts";
 
 /** Path of the WebSocket endpoint on a relay that also serves discovery. */
 export const RELAY_PATH = "/v1/relay";
+/** The same endpoint with room for a checkpoint in one frame. It accepts only hosts. Clients use the `relayUrl` they are given. */
+export const HOST_RELAY_PATH = "/v1/relay/host";
 export const roomsPath = (appId: string): string => `/v1/apps/${appId}/rooms`;
 export const joinsPath = (appId: string): string => `/v1/apps/${appId}/joins`;
+export const adoptionsPath = (appId: string): string => `/v1/apps/${appId}/adoptions`;
 export const resumePath = (sessionId: string): string => `/v1/sessions/${sessionId}/resume`;
 
 export const APP_ID = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
@@ -17,9 +20,20 @@ export function normalizeCode(code: string): string | undefined {
   return CODE.test(normalized) ? normalized : undefined;
 }
 
+/** Recovery codes are typed by hand, so case, spaces and dashes do not matter. */
+export function normalizeCredential(credential: string): string | undefined {
+  const normalized = credential.replace(/[\s-]/g, "").toUpperCase();
+  return /^[A-Z0-9]{8,64}$/.test(normalized) ? normalized : undefined;
+}
+
 export type CreateRequest = { maxPlayers?: number };
 export type JoinRequest = { code: string };
 export type ResumeRequest = { credential: string };
+/**
+ * `credential` is a recovery code or a transfer code. `claim` is a new secret of at least 32 characters that the client
+ * makes up. It identifies the claimant when a request has to be repeated, and then resumes the seat it won.
+ */
+export type AdoptRequest = { code: string; credential: string; claim: string };
 export type Allocation = {
   sessionId: string;
   /** Absolute, or relative to the discovery endpoint. The client picks ws or wss to match the endpoint. */

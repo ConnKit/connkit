@@ -1,9 +1,10 @@
 import {
-  APP_ID, isAllocation, isCreatedRoom, isErrorCode, isObject, joinsPath, normalizeCode, parseJson, resumePath, roomsPath,
+  adoptionsPath, APP_ID, isAllocation, isCreatedRoom, isErrorCode, isObject, joinsPath, normalizeCode, parseJson, resumePath, roomsPath,
   type Allocation, type Role,
 } from "@connkit/protocol";
 import { ConnKitError, type Messages } from "./errors.ts";
-import { HostRoom, Participant, type AppEvents, type Validators } from "./rooms.ts";
+import { HostRoom, Participant, type AppEvents, type CheckpointOptions, type Validators } from "./rooms.ts";
+import { nonce } from "./nonce.ts";
 import { browser, type Platform, type SessionStore } from "./platform.ts";
 import { Session, TIMEOUT_MS, type Ticket } from "./session.ts";
 
@@ -14,6 +15,8 @@ export type ClientOptions<A extends AppEvents> = {
   endpoint?: string;
   /** Checks incoming data at runtime. An event without a validator is trusted to have its declared type. */
   validate?: Validators<A>;
+  /** How this version of the host page saves its state. */
+  checkpoint?: CheckpointOptions<A>;
   /** Replacement error text, for translation. */
   messages?: Messages;
   /** Where to keep what `resume` needs. Defaults to the tab's `sessionStorage`. Null keeps nothing. */
@@ -30,8 +33,17 @@ export type Client<A extends AppEvents> = {
    * with, so that it leads there. Rejects if the relay cannot be reached, after which trying again makes sense.
    */
   resume(code?: string): Promise<Participant<A> | undefined>;
-  /** The same for a host. Players are kept, but what the page itself knew is gone unless it saved that. */
+  /**
+   * The same for a host. Players are kept and wait. What the page itself knew is gone unless it saved a checkpoint, so
+   * the room is `restoring` until it calls `ready`. Rejects with STALE_HOST if another device has taken over.
+   */
   resumeHost(): Promise<HostRoom<A> | undefined>;
+  /**
+   * Makes this device the host of a running room, with a code from `recoveryCode` or `transfer`. The room is `restoring`
+   * until this page calls `ready`. Rejects with HOST_ACTIVE, which is worth retrying, while a recovery code finds the
+   * current host still connected. The relay needs up to 30 s to notice that a device is gone.
+   */
+  adopt(code: string, credential: string): Promise<HostRoom<A>>;
 };
 
 const REOPEN_ATTEMPTS = 3;
@@ -45,7 +57,7 @@ export function createClient<A extends AppEvents>(options: ClientOptions<A>): Cl
 
 /** For tests, which bring their own platform. */
 export function createClientOn<A extends AppEvents>(platform: Platform, options: ClientOptions<A>): Client<A> {
-  const { appId, validate = {}, messages = {} } = options;
+  const { appId, validate = {}, messages = {}, checkpoint } = options;
   if (!APP_ID.test(appId)) throw new TypeError(`Invalid appId: ${JSON.stringify(appId)}`);
   const origin = options.endpoint ?? globalThis.location?.origin;
   if (!origin || !/^https?:/.test(origin)) throw new TypeError("Set endpoint to the relay's http or https origin");
@@ -117,6 +129,9 @@ export function createClientOn<A extends AppEvents>(platform: Platform, options:
     });
   }
 
+  /** Claims of adoptions that did not come to an end. One of them may have won, and only the same one can find out. */
+  const claims = new Map<string, string>();
+
   async function reopen(role: Role): Promise<{ session: Session; entry: Omit<Remembered, "resume"> } | undefined> {
     const saved = recall(role);
     if (!saved) return undefined;
@@ -127,8 +142,10 @@ export function createClientOn<A extends AppEvents>(platform: Platform, options:
       try {
         ticket = await renew(entry.session, resume);
       } catch (error) {
-        if (!over(error)) throw error;
+        const taken = (error as ConnKitError).code === "STALE_HOST";
+        if (!taken && !over(error)) throw error;
         keeper(role, entry, resume)(undefined);
+        if (taken) throw error; // Quietly starting a new room would leave two hosts who both think they run the event.
         return undefined;
       }
       try {
@@ -153,7 +170,7 @@ export function createClientOn<A extends AppEvents>(platform: Platform, options:
       url.searchParams.set("code", code);
       return url.href;
     };
-    return new HostRoom<A>(session, code, joinUrl, validate.input);
+    return new HostRoom<A>(session, code, joinUrl, validate.input, checkpoint);
   }
 
   return {
@@ -169,16 +186,44 @@ export function createClientOn<A extends AppEvents>(platform: Platform, options:
       if (code === undefined) throw new ConnKitError("NOT_FOUND", messages);
       const seat = await post(joinsPath(appId), { code });
       if (!isAllocation(seat)) throw new ConnKitError("INVALID_DATA", messages);
-      return new Participant<A>(await open(ticketFrom(seat), "participant", { session: seat.sessionId, code }), validate.output);
+      return new Participant<A>(await open(ticketFrom(seat), "participant", { session: seat.sessionId, code }), validate);
     },
     async resume(code) {
       if (code !== undefined && recall("participant")?.code !== normalizeCode(code)) return undefined;
       const found = await reopen("participant");
-      return found && new Participant<A>(found.session, validate.output);
+      return found && new Participant<A>(found.session, validate);
     },
     async resumeHost() {
       const found = await reopen("host");
       return found && hostRoom(found.session, found.entry.code, found.entry.joinOrigin);
+    },
+    async adopt(input, credential) {
+      const code = normalizeCode(input);
+      if (code === undefined) throw new ConnKitError("NOT_FOUND", messages);
+      const purpose = `${code} ${credential}`;
+      const claim = claims.get(purpose) ?? nonce(32);
+      claims.set(purpose, claim);
+      let entry: Omit<Remembered, "resume"> | undefined;
+      for (let attempt = 1; ; attempt++) {
+        let ticketed = false;
+        try {
+          const room = await post(adoptionsPath(appId), { code, credential, claim });
+          if (!isCreatedRoom(room)) throw new ConnKitError("INVALID_DATA", messages);
+          const { sessionId, joinOrigin } = room;
+          entry = { session: sessionId, code, ...(joinOrigin === undefined ? {} : { joinOrigin }) };
+          ticketed = true;
+          const session = await open(ticketFrom(room), "host", entry);
+          claims.delete(purpose);
+          return hostRoom(session, code, joinOrigin);
+        } catch (error) {
+          const reason = (error as ConnKitError).code;
+          // The claim may have succeeded without us hearing of it. The same one then finds the seat it won.
+          if (attempt < REOPEN_ATTEMPTS && (reason === "UNREACHABLE" || (ticketed && reason === "INVALID_CREDENTIAL"))) continue;
+          if (reason !== "UNREACHABLE") claims.delete(purpose);
+          else if (entry) keeper("host", entry)(claim); // It is the first secret of a new host, so `resumeHost` finds the room too.
+          throw error;
+        }
+      }
     },
   };
 }

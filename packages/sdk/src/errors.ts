@@ -3,6 +3,8 @@ import { ERRORS, isErrorCode, type ErrorCode as RelayCode } from "@connkit/proto
 const LOCAL = {
   DISCONNECTED: { retryable: true, message: "The connection was lost. Try again shortly." },
   UNREACHABLE: { retryable: true, message: "The relay cannot be reached. Check the network and try again." },
+  INCOMPATIBLE: { retryable: false, message: "The saved state does not fit this version of the page." },
+  NOT_RESTORED: { retryable: false, message: "Restore the saved state first, or restart on purpose." },
   INVALID_DATA: { retryable: false, message: "A message had an unexpected format." },
 } as const;
 

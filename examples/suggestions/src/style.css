@@ -1,0 +1,28 @@
+:root { color-scheme: light dark; --accent: #175ddc; --on-accent: #fff; font: 18px/1.4 system-ui, sans-serif; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; min-height: 100dvh; display: grid; place-items: center; padding: 1.5rem; }
+button, input, textarea { font: inherit; border-radius: .5rem; }
+button { border: 0; padding: .8rem 1.4rem; background: var(--accent); color: var(--on-accent); font-weight: 600; cursor: pointer; }
+button:disabled { opacity: .4; cursor: default; }
+button[aria-pressed="true"] { opacity: 1; }
+:is(button, input, textarea):focus-visible { outline: 3px solid Highlight; outline-offset: 2px; }
+form { display: grid; gap: 1rem; }
+label { display: grid; gap: .3rem; }
+input, textarea { padding: .7rem; border: 1px solid; width: 100%; }
+h1 { margin: 0 0 1rem; font-size: 1.8rem; overflow-wrap: anywhere; }
+.quiet { background: none; color: inherit; border: 1px solid; }
+
+.host main { display: grid; grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr)); gap: 3rem; width: min(70rem, 100%); }
+#link { overflow-wrap: anywhere; font-weight: 600; }
+.host #code { margin: 0; font: 700 clamp(3rem, 9vw, 6rem)/1.1 ui-monospace, monospace; letter-spacing: .08em; }
+#qr { max-width: 20rem; margin-top: 1rem; }
+#qr svg { display: block; width: 100%; height: auto; }
+#answers { display: grid; gap: .5rem; padding: 0; margin-top: 1rem; list-style: none; max-height: 60vh; overflow-y: auto; }
+#answers li { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: .6rem .9rem; border: 1px solid; border-radius: .5rem; overflow-wrap: anywhere; }
+#answers button { padding: .3rem .8rem; }
+
+.player main { width: min(24rem, 100%); }
+.player #code { letter-spacing: .1em; text-transform: uppercase; }
+#shown { font-size: 1.6rem; font-weight: 700; text-align: center; overflow-wrap: anywhere; }
+.player #status { min-height: 2em; font-size: 1.3rem; text-align: center; }

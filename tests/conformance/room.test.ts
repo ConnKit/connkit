@@ -3,15 +3,16 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { WebSocket } from "ws";
-import { Relay } from "@connkit/core";
+import { MemoryStore, Relay } from "@connkit/core";
 import { FakeClock, sequentialIds } from "@connkit/core/testing";
 import type { ServerFrame } from "@connkit/protocol";
 import { startServer } from "../../apps/local/src/server.ts";
 
-type Entry = { enter: "create" } | { enter: "join"; code: string } | { enter: "resume"; session: string; credential: string };
+type Entry = { enter: "create" } | { enter: "join"; code: string } | { enter: "resume"; session: string; credential: string }
+  | { enter: "adopt"; code: string; credential: string; claim: string };
 type Step = {
   name: string; at: number; actor: string; send?: object; drop?: true; expect: Record<string, ServerFrame[]>; closes?: Record<string, number>;
-  enter?: Entry["enter"]; session?: string; credential?: string; refused?: string;
+  enter?: Entry["enter"]; session?: string; credential?: string; claim?: string; refused?: string;
 };
 const load = (name: string): Step[] =>
   JSON.parse(readFileSync(new URL(import.meta.resolve(`@connkit/protocol/fixtures/${name}.json`)), "utf8")).steps;
@@ -27,7 +28,8 @@ async function runFixture(steps: Step[], target: Target, clock: FakeClock): Prom
     clock.advanceTo(step.at);
     if (step.enter) {
       const allocated = await target.allocate(step.enter === "create" ? { enter: "create" } : step.enter === "join"
-        ? { enter: "join", code } : { enter: "resume", session: step.session ?? "s1", credential: step.credential! });
+        ? { enter: "join", code } : step.enter === "adopt"
+        ? { enter: "adopt", code, credential: step.credential!, claim: step.claim! } : { enter: "resume", session: step.session ?? "s1", credential: step.credential! });
       assert.equal(allocated.refused, step.refused, step.name);
       code ||= allocated.code ?? "";
       if (!step.refused) peers.set(step.actor, await target.dial());
@@ -52,14 +54,14 @@ async function runFixture(steps: Step[], target: Target, clock: FakeClock): Prom
   assert.equal(peers.size, 0);
 }
 
-for (const name of ["room", "recovery"]) {
+for (const name of ["room", "recovery", "adoption", "collections"]) {
   test(`${name} fixture against the core, without a transport`, async () => {
     const clock = new FakeClock();
-    const relay = new Relay({ clock, ids: sequentialIds() });
+    const relay = new Relay({ clock, ids: sequentialIds(), store: new MemoryStore() });
     await runFixture(load(name), {
       async allocate(entry) {
         const result = entry.enter === "create" ? relay.create("quiz") : entry.enter === "join" ? relay.join("quiz", entry.code)
-          : relay.resume(entry.session, entry.credential);
+          : entry.enter === "adopt" ? relay.adopt("quiz", entry.code, entry.credential, entry.claim) : relay.resume(entry.session, entry.credential);
         return result.ok ? { code: result.code } : { refused: result.code };
       },
       async dial() {
@@ -92,7 +94,7 @@ for (const name of ["room", "recovery"]) {
     const bound = () => server.metrics().timing.sockets;
     await runFixture(load(name), {
       allocate: (entry) => entry.enter === "create" ? post("/v1/apps/quiz/rooms", {}) : entry.enter === "join" ? post("/v1/apps/quiz/joins", { code: entry.code })
-        : post(`/v1/sessions/${entry.session}/resume`, { credential: entry.credential }),
+        : entry.enter === "adopt" ? post("/v1/apps/quiz/adoptions", { code: entry.code, credential: entry.credential, claim: entry.claim }) : post(`/v1/sessions/${entry.session}/resume`, { credential: entry.credential }),
       async dial() {
         const socket = new WebSocket(`ws://127.0.0.1:${server.port}/v1/relay`, { autoPong: false });
         const peer: Peer = { frames: [], closed: undefined, say: (text) => socket.send(text), drop: () => socket.terminate() };

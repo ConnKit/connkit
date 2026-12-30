@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { request } from "node:https";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { WebSocket } from "ws";
 import { lanAddresses } from "../src/lan.ts";
 
 const cli = join(import.meta.dirname, "../dist/cli.js");
@@ -27,12 +30,22 @@ async function start(...args: string[]) {
   return { out, stop, port: Number(/localhost:(\d+)/.exec(out)![1]) };
 }
 
+const openssl = (() => {
+  try {
+    execFileSync("openssl", ["version"]);
+    return true;
+  } catch {
+    return false;
+  }
+})();
+
 test("bad arguments explain themselves and exit 1", async () => {
   assert.equal((await run("--help")).code, 0);
   for (const [args, message] of [
     [[], /Expected: connkit serve/], [["serve"], /Expected/], [["serve", "/nonexistent-folder"], /Not a folder/],
     [["serve", ".", "--port", "99999"], /Not a port/], [["serve", ".", "--address", "10.0.0.1"], /--lan/],
-    [["serve", ".", "--lan", "--address", "nope"], /Not an IPv4/], [["serve", ".", "--bogus"], /--bogus/],
+    [["serve", ".", "--lan", "--address", "no/pe"], /Not an IPv4/], [["serve", ".", "--cert", "x"], /belong together/],
+    [["serve", ".", "--cert", "/none", "--key", "/none"], /Cannot read/], [["serve", ".", "--data", "/nonexistent-folder/x.db"], /Cannot keep rooms/], [["serve", ".", "--bogus"], /--bogus/],
   ] as const) {
     const { code, err } = await run(...args);
     assert.equal(code, 1);
@@ -62,6 +75,37 @@ test("serves locally by default, to the network only with --lan, and stops on SI
   assert.equal((await created.json() as any).joinOrigin, `http://10.1.2.3:${lan.port}`);
   if (process.platform === "linux") assert.equal((await fetch(`http://${elsewhere}:${lan.port}/join/`)).status, 200);
   assert.equal(await lan.stop(), 0);
+});
+
+test("with a certificate everything goes over HTTPS and WSS", { skip: !openssl && "needs openssl" }, async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "connkit-tls-"));
+  t.after(() => rm(dir, { recursive: true }));
+  await mkdir(join(dir, "public/join"), { recursive: true });
+  await writeFile(join(dir, "public/index.html"), "host");
+  await writeFile(join(dir, "public/join/index.html"), "player");
+  const [cert, key] = [join(dir, "cert.pem"), join(dir, "key.pem")];
+  execFileSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1", "-subj", "/CN=quiz.test",
+    "-addext", "subjectAltName=DNS:localhost,DNS:quiz.test", "-keyout", key, "-out", cert], { stdio: "ignore" });
+  const served = await start(join(dir, "public"), "--lan", "--address", "quiz.test", "--cert", cert, "--key", key);
+  assert.match(served.out, new RegExp(`Host page   https://localhost:\\d+/\\nPlayer page https://quiz\\.test:${served.port}/join/`));
+  assert.doesNotMatch(served.out, /without encryption/);
+  const ca = readFileSync(cert);
+  const body = await new Promise<any>((resolve, reject) => {
+    request({ host: "localhost", port: served.port, path: "/v1/apps/quiz/rooms", method: "POST", ca, headers: { "content-type": "application/json" } }, async (response) => {
+      resolve(JSON.parse(Buffer.concat(await response.toArray()).toString()));
+    }).on("error", reject).end("{}");
+  });
+  assert.equal(body.joinOrigin, `https://quiz.test:${served.port}`);
+  const socket = new WebSocket(`wss://localhost:${served.port}${body.relayUrl}`, { ca });
+  socket.on("open", () => socket.send(JSON.stringify({ v: 1, op: "hello", ticket: body.ticket })));
+  const [welcome] = await new Promise<any[]>((resolve, reject) => {
+    socket.on("error", reject);
+    socket.on("message", (data) => resolve([JSON.parse(String(data))]));
+  });
+  assert.deepEqual([welcome.op, welcome.durability], ["welcome", "memory"]);
+  await assert.rejects(fetch(`http://localhost:${served.port}/`));
+  socket.close();
+  assert.equal(await served.stop(), 0);
 });
 
 test("LAN addresses put real networks before containers and VPNs", () => {

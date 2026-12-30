@@ -9,8 +9,12 @@
   "devDependencies": {
     "@connkit/core": "workspace:*",
     "@connkit/example-buzzer": "workspace:*",
+    "@connkit/example-cards": "workspace:*",
+    "@connkit/example-suggestions": "workspace:*",
     "@connkit/example-voting": "workspace:*",
+    "@connkit/sdk": "workspace:*",
     "@connkit/server": "workspace:*",
+    "@connkit/store-sqlite": "workspace:*",
     "@types/node": "catalog:",
     "playwright": "catalog:",
     "typescript": "catalog:"

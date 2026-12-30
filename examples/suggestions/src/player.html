@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Suggest</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="../style.css">
+</head>
+<body class="player">
+  <main>
+    <form id="form">
+      <label>Room code <input id="code" required minlength="4" maxlength="16" autocomplete="off" autocapitalize="characters" spellcheck="false"></label>
+      <button id="submit">Join</button>
+    </form>
+    <div id="question" hidden>
+      <h1 id="asked"></h1>
+      <form id="answer">
+        <label>Your answer <textarea id="text" required maxlength="200" rows="3"></textarea></label>
+        <button id="send">Send</button>
+      </form>
+    </div>
+    <p id="shown"></p>
+    <p id="status" role="status"></p>
+  </main>
+  <script type="module" src="player.js"></script>
+</body>
+</html>
