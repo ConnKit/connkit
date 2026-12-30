@@ -1,0 +1,24 @@
+{
+  "name": "@connkit/server",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Local ConnKit relay and static file server for one machine or LAN",
+  "type": "module",
+  "bin": { "connkit": "./dist/cli.js" },
+  "files": ["dist"],
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "build": "node build.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test --test-timeout=20000 --test-force-exit test/*.test.ts"
+  },
+  "dependencies": { "uqr": "catalog:", "ws": "catalog:" },
+  "devDependencies": {
+    "@connkit/core": "workspace:*",
+    "@connkit/protocol": "workspace:*",
+    "@types/node": "catalog:",
+    "@types/ws": "catalog:",
+    "esbuild": "catalog:",
+    "typescript": "catalog:"
+  }
+}

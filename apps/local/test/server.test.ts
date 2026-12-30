@@ -1,0 +1,225 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { connect } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { WebSocket } from "ws";
+import { FakeClock } from "@connkit/core/testing";
+import { startServer, type ServerOptions } from "../src/server.ts";
+
+async function serve(t: TestContext, options: Partial<ServerOptions> = {}) {
+  const server = await startServer({ port: 0, host: "127.0.0.1", ...options });
+  t.after(() => server.close());
+  const origin = `http://127.0.0.1:${server.port}`;
+  const post = async (path: string, body: string | object = {}, type = "application/json") => {
+    const response = await fetch(origin + path, {
+      method: "POST", headers: { "content-type": type }, body: typeof body === "string" ? body : JSON.stringify(body),
+    });
+    return { status: response.status, body: await response.json().catch(() => undefined) as any };
+  };
+  const dial = () => {
+    const socket = new WebSocket(`ws://127.0.0.1:${server.port}/v1/relay`);
+    socket.on("error", () => {});
+    const frames: any[] = [];
+    socket.on("message", (data) => void frames.push(JSON.parse(data.toString())));
+    const closed = new Promise<[number, string]>((resolve) => socket.once("close", (code, reason) => resolve([code, reason.toString()])));
+    return { socket, frames, closed, open: new Promise((resolve) => socket.once("open", resolve)) };
+  };
+  const enter = async (code?: string) => {
+    const { body } = await post(`/v1/apps/quiz/${code ? "joins" : "rooms"}`, code ? { code } : {});
+    const peer = dial();
+    await peer.open;
+    peer.socket.send(JSON.stringify({ v: 1, op: "hello", ticket: body.ticket }));
+    while (!peer.frames.length) await sleep(1);
+    return { ...peer, code: body.code as string };
+  };
+  return { server, origin, post, dial, enter };
+}
+
+test("discovery validates requests", async (t) => {
+  const { origin, post } = await serve(t);
+  const created = await post("/v1/apps/quiz/rooms", { maxPlayers: 5 });
+  assert.equal(created.status, 200);
+  assert.match(created.body.code, /^[2-9A-HJKMNP-TW-Z]{6}$/);
+  assert.deepEqual(Object.keys(created.body).sort(), ["code", "relayUrl", "sessionId", "ticket"]);
+
+  const status = async (...args: Parameters<typeof post>) => {
+    const { status, body } = await post(...args);
+    return [status, body?.code];
+  };
+  assert.deepEqual(await status("/v1/apps/quiz/joins", { code: created.body.code }), [409, "HOST_AWAY"]);
+  assert.deepEqual(await status("/v1/apps/quiz/joins", { code: "ZZZZZZ" }), [404, "NOT_FOUND"]);
+  for (const [path, body] of [["rooms", "{"], ["rooms", "[]"], ["rooms", { maxPlayers: "5" }], ["rooms", { maxPlayers: 0 }], ["joins", {}]] as const) {
+    assert.deepEqual(await status(`/v1/apps/quiz/${path}`, body), [400, "MALFORMED"]);
+  }
+  assert.deepEqual(await status("/v1/apps/quiz/rooms", {}, "text/plain"), [400, "MALFORMED"]);
+  assert.deepEqual(await status("/v1/apps/quiz/rooms", { pad: "x".repeat(5000) }), [413, "TOO_LARGE"]);
+  assert.deepEqual(await status("/v1/apps/Quiz/rooms"), [404, "NOT_FOUND"]);
+  assert.deepEqual(await status("/v1/other"), [404, "NOT_FOUND"]);
+  assert.equal((await fetch(`${origin}/v1/apps/quiz/rooms`)).status, 405);
+});
+
+test("only files inside the folder are served", async (t) => {
+  const base = await mkdtemp(join(tmpdir(), "connkit-files-"));
+  t.after(() => rm(base, { recursive: true }));
+  const root = join(base, "public");
+  await mkdir(join(root, "join"), { recursive: true });
+  await mkdir(join(root, "empty"));
+  await writeFile(join(base, "secret.txt"), "secret");
+  await writeFile(join(root, ".env"), "secret");
+  await writeFile(join(root, "index.html"), "host");
+  await writeFile(join(root, "join/index.html"), "player");
+  await writeFile(join(root, "a b.js"), "script");
+  await symlink(join(base, "secret.txt"), join(root, "link.txt"));
+  const { origin, server } = await serve(t, { directory: root });
+
+  const get = async (path: string, init?: RequestInit) => {
+    const response = await fetch(origin + path, { redirect: "manual", ...init });
+    return [response.status, response.headers.get("content-type")?.split(";")[0], await response.text()];
+  };
+  assert.deepEqual(await get("/"), [200, "text/html", "host"]);
+  assert.deepEqual(await get("/join/?code=ABC"), [200, "text/html", "player"]);
+  assert.deepEqual(await get("/a%20b.js"), [200, "text/javascript", "script"]);
+  assert.deepEqual(await get("/", { method: "HEAD" }), [200, "text/html", ""]);
+  assert.equal((await fetch(`${origin}/join`, { redirect: "manual" })).headers.get("location"), "/join/");
+  assert.equal((await fetch(`${origin}/join?theme=dark&code=ABC`)).url, `${origin}/join/?theme=dark&code=ABC`);
+  assert.equal((await get("/", { method: "DELETE" }))[0], 405);
+  for (const path of ["/.env", "/link.txt", "/empty/", "/missing", "/%00", "/%zz", "/%2e%2e/secret.txt", "/join/%2e%2e%2f%2e%2e%2fsecret.txt"]) {
+    assert.equal((await get(path))[0], 404, path);
+  }
+  // fetch() normalizes these away, so send them as written.
+  for (const path of ["/../secret.txt", "//join", "/..\\secret.txt"]) {
+    const answer = await new Promise<string>((resolve) => {
+      const socket = connect(server.port, "127.0.0.1", () => socket.write(`GET ${path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n`));
+      let text = "";
+      socket.on("data", (data) => (text += data)).on("close", () => resolve(text));
+    });
+    assert.ok(!answer.includes("secret\n") && !/location: \/\//i.test(answer) && /^HTTP\/1.1 (404|308)/.test(answer), answer);
+  }
+});
+
+test("frames over the limit close the socket and binary frames are refused", async (t) => {
+  const { enter } = await serve(t);
+  const host = await enter();
+  host.socket.send(Buffer.from('{"v":1,"op":"ping","t1":1}'));
+  while (host.frames.length < 2) await sleep(1);
+  assert.equal(host.frames[1].code, "MALFORMED");
+  host.socket.send("x".repeat(17 * 1024 + 1));
+  assert.equal((await host.closed)[0], 1009);
+});
+
+test("socket limits refuse extra connections and recover", async (t) => {
+  const { dial } = await serve(t, { sockets: 3, limits: { strangers: 2 } });
+  const [a, b] = [dial(), dial()];
+  await Promise.all([a.open, b.open]);
+  assert.deepEqual(await dial().closed, [1013, "FULL"]); // Too many without a hello.
+  const c = dial();
+  await c.open;
+  assert.deepEqual(await c.closed, [1013, "FULL"]);
+  a.socket.close();
+  await a.closed;
+  await sleep(20);
+  const d = dial();
+  await d.open;
+  d.socket.send("{");
+  assert.deepEqual(await d.closed, [4000, "MALFORMED"]);
+});
+
+test("the total socket limit answers before the handshake", async (t) => {
+  const { dial } = await serve(t, { sockets: 1 });
+  const first = dial();
+  await first.open;
+  const refused = dial();
+  const [error] = await new Promise<[Error]>((resolve) => refused.socket.once("error", (reason) => resolve([reason])));
+  assert.match(error.message, /503/);
+});
+
+test("a client that stops reading is cut off, others keep working and memory is returned", async (t) => {
+  const { server, enter } = await serve(t, { queues: { socketBytes: 128 * 1024 }, limits: { hostRate: { perSecond: 1e6, burst: 1e6 }, egressRate: { perSecond: 1e9, burst: 1e9 } } });
+  const host = await enter();
+  const slow = await enter(host.code);
+  const good = await enter(host.code);
+  slow.socket.pause();
+  const frame = JSON.stringify({ v: 1, op: "send", to: "all", event: "x", data: "x".repeat(16_000) });
+  let peak = 0;
+  const departed = () => host.frames.some((sent) => sent.op === "presence" && sent.state === "departed");
+  let sent = 0;
+  for (; sent < 5_000 && !departed(); sent++) {
+    host.socket.send(frame);
+    if (sent % 10 === 0) await sleep(1);
+    peak = Math.max(peak, server.queuedBytes());
+  }
+  assert.ok(departed(), "slow client was never dropped");
+  assert.ok(peak <= 256 * 1024, `peak ${peak}`);
+  while (good.frames.length < sent + 1) await sleep(5);
+  assert.equal(good.socket.readyState, WebSocket.OPEN);
+  assert.equal(server.queuedBytes(), 0);
+  slow.socket.terminate();
+});
+
+test("a queue that stops draining is cut off by age, even when nothing more is sent", async (t) => {
+  const { server, enter } = await serve(t, { queues: { ageMs: 1_000, socketBytes: 60 * 2 ** 20 }, limits: { hostRate: { perSecond: 1e6, burst: 1e6 }, egressRate: { perSecond: 1e9, burst: 1e9 } } });
+  const host = await enter();
+  const slow = await enter(host.code);
+  slow.socket.pause();
+  const frame = JSON.stringify({ v: 1, op: "send", to: "all", event: "x", data: "x".repeat(16_000) });
+  const departed = () => host.frames.some((sent) => sent.op === "presence" && sent.state === "departed");
+  // Linux grows both socket buffers to about 10 MB in total, so queue more than it could ever absorb.
+  for (let i = 0; i < 2_500; i++) host.socket.send(frame);
+  while (server.queuedBytes() < 12 * 2 ** 20) {
+    assert.ok(!departed());
+    await sleep(1);
+  }
+  const started = performance.now();
+  while (!departed()) await sleep(10);
+  assert.ok(performance.now() - started < 4_000);
+  assert.equal(server.queuedBytes(), 0);
+  slow.socket.terminate();
+});
+
+test("no seat is promised that has no socket left for it", async (t) => {
+  const { server, post, enter } = await serve(t, { sockets: 3 });
+  const host = await enter();
+  const other = await enter();
+  assert.equal((await post("/v1/apps/quiz/joins", { code: host.code })).status, 200);
+  const refused = await post("/v1/apps/quiz/joins", { code: host.code });
+  assert.deepEqual([refused.status, refused.body.code, server.relay.stats.tickets], [503, "FULL", 1]);
+  other.socket.close();
+  await other.closed;
+  while (server.relay.stats.rooms > 1) await sleep(1);
+  assert.equal((await post("/v1/apps/quiz/joins", { code: host.code })).status, 200);
+});
+
+test("a request still arriving during shutdown leaves nothing behind", async () => {
+  const clock = new FakeClock();
+  const server = await startServer({ port: 0, host: "127.0.0.1", clock });
+  const socket = connect(server.port, "127.0.0.1");
+  socket.on("error", () => {});
+  let answer = "";
+  socket.on("data", (data) => (answer += data));
+  const ended = new Promise((resolve) => socket.once("close", resolve));
+  socket.write("POST /v1/apps/quiz/rooms HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{");
+  const stranger = new WebSocket(`ws://127.0.0.1:${server.port}/v1/relay`);
+  await new Promise((resolve) => stranger.once("open", resolve));
+  const closing = server.close();
+  socket.write("}");
+  await Promise.all([closing, ended]);
+  assert.match(answer, /^HTTP\/1\.1 500/);
+  assert.deepEqual(server.relay.stats, { rooms: 0, tickets: 0, strangers: 0 });
+  assert.equal(clock.pending, 0);
+});
+
+test("closing the server tells everyone why and finishes promptly", async () => {
+  const server = await startServer({ port: 0, host: "127.0.0.1" });
+  const socket = new WebSocket(`ws://127.0.0.1:${server.port}/v1/relay`);
+  await new Promise((resolve) => socket.once("open", resolve));
+  const { body } = await fetch(`http://127.0.0.1:${server.port}/v1/apps/quiz/rooms`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })
+    .then(async (response) => ({ body: await response.json() as any }));
+  const closed = new Promise((resolve) => socket.once("close", (code, reason) => resolve([code, reason.toString()])));
+  socket.send(JSON.stringify({ v: 1, op: "hello", ticket: body.ticket }));
+  await new Promise((resolve) => socket.once("message", resolve));
+  await server.close();
+  assert.deepEqual(await closed, [4000, "CLOSED"]);
+});
