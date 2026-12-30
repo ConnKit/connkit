@@ -1,0 +1,16 @@
+{
+  "name": "@connkit/sdk",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Typed host and participant client for ConnKit",
+  "type": "module",
+  "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test --test-timeout=20000 --test-force-exit test/*.test.ts"
+  },
+  "dependencies": { "@connkit/protocol": "workspace:*" },
+  "devDependencies": { "@types/node": "catalog:", "typescript": "catalog:" }
+}
