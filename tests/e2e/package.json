@@ -4,10 +4,12 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
-    "test:browser": "node --test --test-timeout=60000 --test-force-exit buzzer.test.ts"
+    "test:browser": "node --test --test-timeout=60000 --test-force-exit --test-concurrency=4 *.test.ts"
   },
   "devDependencies": {
+    "@connkit/core": "workspace:*",
     "@connkit/example-buzzer": "workspace:*",
+    "@connkit/example-voting": "workspace:*",
     "@connkit/server": "workspace:*",
     "@types/node": "catalog:",
     "playwright": "catalog:",

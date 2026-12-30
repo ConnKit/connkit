@@ -72,7 +72,7 @@ test("two phones scan in and play on pages that need nothing but the relay", asy
   await cy.locator("#buzz").tap();
   await Promise.all([status(cy, "You were first!"), status(ada, "Cy was first")]);
 
-  await host.close();
+  await host.getByRole("button", { name: "End room" }).click();
   await status(ada, "This room has ended.");
 
   assert.deepEqual([foreign, errors], [[], []]);

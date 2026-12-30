@@ -1,0 +1,18 @@
+{
+  "name": "@connkit/faults",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test --test-timeout=60000 --test-force-exit test/*.test.ts"
+  },
+  "devDependencies": {
+    "@connkit/core": "workspace:*",
+    "@connkit/example-buzzer": "workspace:*",
+    "@connkit/protocol": "workspace:*",
+    "@connkit/sdk": "workspace:*",
+    "@connkit/server": "workspace:*",
+    "@types/node": "catalog:",
+    "typescript": "catalog:"
+  }
+}

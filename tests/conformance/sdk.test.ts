@@ -157,6 +157,64 @@ test("kick and close each reach onClose once with a reason", async () => {
   await rejects(b.player.kick(), "DISCONNECTED");
 });
 
+test("over real sockets, a lost connection comes back as the same player without a second join", async (t) => {
+  const sockets: WebSocket[] = [];
+  const Original = globalThis.WebSocket;
+  t.mock.property(globalThis, "WebSocket", class extends Original {
+    constructor(url: string) {
+      super(url);
+      sockets.push(this);
+    }
+  } as typeof WebSocket);
+  const room = await app().host();
+  const { participant, player } = await enter(room);
+  let joins = 0;
+  room.onJoin(() => joins++);
+  const states: string[] = [];
+  participant.onConnection((state) => void states.push(state));
+
+  const back = next<[any, string]>((listener) => room.onPresence((...args) => args[1] === "online" && listener(...args)));
+  sockets[1]!.close(); // Behind the SDK's back.
+  assert.equal(participant.send("name", "lost"), "DISCONNECTED");
+  assert.equal((await back)[0], player);
+  while (!participant.connected) await sleep(1);
+  const heard = next<[any, string, any]>((listener) => room.on("name", listener));
+  assert.equal(participant.send("name", "Ada"), "SENT");
+  assert.equal((await heard)[1], "Ada");
+  assert.deepEqual([joins, states, participant.id], [0, ["reconnecting", "online"], player.id]);
+
+  const paused = next<[boolean]>((listener) => participant.onHostChange(listener));
+  sockets[0]!.close();
+  assert.deepEqual([await paused, participant.send("name", "x")], [[false], "PAUSED"]);
+  assert.deepEqual(await next<[boolean]>((listener) => participant.onHostChange(listener)), [true]);
+  assert.equal(server.metrics().resumes, 2);
+  room.close();
+});
+
+test("clocks, markers and round trips over real sockets", async () => {
+  const room = await app().host();
+  const { participant, player } = await enter(room);
+  while (!room.clock.status.synchronized || !participant.clock.status.synchronized) await sleep(10);
+  assert.ok(Math.abs(room.clock.now() - participant.clock.now()) < 5);
+  assert.ok(participant.clock.status.uncertaintyMs! < 20);
+
+  const deadline = room.clock.now() + 60;
+  const marker = room.mark(deadline);
+  const inputs: number[] = [];
+  room.on("buzz", (_, { round }, { receivedAt }) => void inputs.push(round, Number(receivedAt > deadline)));
+  participant.send("buzz", { round: 1 });
+  assert.deepEqual([await marker, inputs], [{ seq: 1, deadline }, [1, 0]]);
+  participant.send("buzz", { round: 2 });
+  while (inputs.length < 4) await sleep(1);
+  assert.deepEqual(inputs, [1, 0, 2, 1]);
+
+  while (!(await room.timing()).has(player.id)) await sleep(50);
+  assert.ok((await room.timing()).get(player.id)!.rttMs < 20);
+  const fired = await new Promise<{ lateMs: number }>((resolve) => participant.clock.at(participant.clock.now() + 50, resolve));
+  assert.ok(fired.lateMs >= 0 && fired.lateMs < 50);
+  room.close();
+});
+
 test("errors are typed, retry hints are set and text can be replaced", async () => {
   await assert.rejects(app({ messages: { NOT_FOUND: "Raum nicht gefunden" } }).join("ZZZZZZ"),
     (error: ConnKitError) => error.message === "Raum nicht gefunden" && error.code === "NOT_FOUND" && !error.retryable);
