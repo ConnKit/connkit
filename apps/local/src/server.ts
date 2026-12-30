@@ -1,11 +1,13 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { realpath } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
+import { monitorEventLoopDelay } from "node:perf_hooks";
 import { WebSocketServer } from "ws";
-import { Relay, type Clock, type Ids, type Limits } from "@connkit/core";
-import { APP_ID, isObject, LIMITS, parseJson, RELAY_PATH, type CreatedRoom, type Allocation, type ErrorCode } from "@connkit/protocol";
+import { Relay, type Clock, type Ids, type Limits, type Metrics } from "@connkit/core";
+import { LIMITS, RELAY_PATH } from "@connkit/protocol";
+import { discover, refusal, route, type Answer } from "./discovery.ts";
 import { serveFile } from "./files.ts";
-import { Outbox, QueueBudget, type QueueLimits } from "./outbox.ts";
+import { Outbox, QueueBudget, type QueueLimits, type QueueMetrics } from "./outbox.ts";
 import { systemClock, systemIds } from "./system.ts";
 
 export type ServerOptions = {
@@ -32,11 +34,15 @@ export const SERVER_LIMITS = {
 } as const;
 
 const BODY_BYTES = 4096;
-const STATUS: Partial<Record<ErrorCode, number>> = {
-  MALFORMED: 400, NOT_FOUND: 404, HOST_AWAY: 409, FULL: 503, TOO_LARGE: 413, INTERNAL: 500,
-};
+/** How long a closing socket may take to say goodbye. A phone that lost its network never does. */
+const CLOSE_MS = 3_000;
 
-export type RunningServer = { port: number; relay: Relay; queuedBytes(): number; close(): Promise<void> };
+export type ServerMetrics = Metrics & {
+  rooms: number; sockets: number; queue: QueueMetrics;
+  /** How late the process gets to work that is due. Inputs wait this long before the relay can stamp them. */
+  eventLoopDelayMs: { p99: number; max: number };
+};
+export type RunningServer = { port: number; relay: Relay; queuedBytes(): number; metrics(): ServerMetrics; close(): Promise<void> };
 
 export async function startServer(options: ServerOptions): Promise<RunningServer> {
   const clock = options.clock ?? systemClock();
@@ -50,40 +56,22 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
   /** A ticket is a promise of a socket, so allocation stops before the promise cannot be kept. */
   const full = () => sockets.clients.size + relay.stats.tickets >= maxSockets;
 
-  const reply = (res: ServerResponse, status: number, body: object) => {
-    res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(body));
+  const reply = (res: ServerResponse, { status, body }: Answer) => {
+    // An idle connection kept for reuse may be dead by the time a phone wants to resume, and would cost it a timeout.
+    res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", connection: "close" }).end(JSON.stringify(body));
   };
-  const fail = (res: ServerResponse, code: ErrorCode) => reply(res, STATUS[code] ?? 400, { code });
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const path = (req.url ?? "/").split(/[?#]/, 1)[0]!;
     if (path.startsWith("/v1/")) {
-      const [, app, operation] = /^\/v1\/apps\/([^/]+)\/(rooms|joins)$/.exec(path) ?? [];
-      if (!app || !APP_ID.test(app)) return fail(res, "NOT_FOUND");
+      const target = route(path);
+      if (!target) return reply(res, refusal("NOT_FOUND"));
       if (req.method !== "POST") return void res.writeHead(405, { allow: "POST" }).end();
       // A cross-origin page cannot send this type without a preflight, which is never granted.
-      if (!/^application\/json\b/i.test(req.headers["content-type"] ?? "")) return fail(res, "MALFORMED");
+      if (!/^application\/json\b/i.test(req.headers["content-type"] ?? "")) return reply(res, refusal("MALFORMED"));
       const text = await readBody(req);
-      if (text === undefined) {
-        res.setHeader("connection", "close");
-        return fail(res, "TOO_LARGE");
-      }
-      const body = parseJson(text);
-      if (!isObject(body)) return fail(res, "MALFORMED");
-      if (full()) return fail(res, "FULL");
-      if (operation === "rooms") {
-        if (body.maxPlayers !== undefined && typeof body.maxPlayers !== "number") return fail(res, "MALFORMED");
-        const created = relay.create(app, body.maxPlayers);
-        if (!created.ok) return fail(res, created.code);
-        const { sessionId, code, ticket } = created;
-        return reply(res, 200, {
-          sessionId, code, ticket, relayUrl: RELAY_PATH, ...(joinOrigin === undefined ? {} : { joinOrigin }),
-        } satisfies CreatedRoom);
-      }
-      if (typeof body.code !== "string") return fail(res, "MALFORMED");
-      const joined = relay.join(app, body.code);
-      if (!joined.ok) return fail(res, joined.code);
-      return reply(res, 200, { sessionId: joined.sessionId, ticket: joined.ticket, relayUrl: RELAY_PATH } satisfies Allocation);
+      if (text === undefined) return reply(res, refusal("TOO_LARGE"));
+      return reply(res, discover(relay, target, text, full(), joinOrigin));
     }
     if (req.method !== "GET" && req.method !== "HEAD") return void res.writeHead(405, { allow: "GET, HEAD" }).end();
     if (directory && (await serveFile(directory, path, req, res))) return;
@@ -95,12 +83,16 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       if (req.destroyed && !res.headersSent) return; // The client went away mid-request.
       console.error(error);
       if (res.headersSent) res.destroy();
-      else fail(res, "INTERNAL");
+      else reply(res, refusal("INTERNAL"));
     });
   });
   http.maxConnections = options.connections ?? SERVER_LIMITS.connections;
 
-  const sockets = new WebSocketServer({ noServer: true, maxPayload: LIMITS.frameBytes, perMessageDeflate: false });
+  const sockets = new WebSocketServer({
+    noServer: true, maxPayload: LIMITS.frameBytes, perMessageDeflate: false,
+    autoPong: false, // Answered through the outbox, which has limits.
+    ...{ closeTimeout: CLOSE_MS }, // Missing from @types/ws.
+  });
   http.on("upgrade", (req, socket, head) => {
     socket.on("error", () => socket.destroy());
     const path = (req.url ?? "").split("?", 1)[0];
@@ -114,12 +106,17 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       if (!peer) return client.close(1013, "FULL");
       outboxes.add(outbox);
       client.on("message", (data, binary) => peer.receive(binary ? null : data.toString()));
+      client.on("ping", (data) => outbox.pong(data));
+      client.on("pong", (id) => peer.pong(id.toString()));
       client.on("close", () => {
         outboxes.delete(outbox);
         peer.closed();
       });
     });
   });
+
+  const lag = monitorEventLoopDelay({ resolution: 10 });
+  lag.enable();
 
   // Catches a stalled socket that nothing is being sent to.
   let cancelSweep = () => {};
@@ -133,6 +130,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     await new Promise<void>((resolve, reject) => http.once("error", reject).listen(options.port, options.host, resolve));
   } catch (error) {
     cancelSweep();
+    lag.disable();
     throw error;
   }
   const { port } = http.address() as AddressInfo;
@@ -142,8 +140,14 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     port,
     relay,
     queuedBytes: () => budget.used,
+    metrics: () => ({
+      ...relay.metrics, rooms: relay.stats.rooms, sockets: sockets.clients.size,
+      queue: { ...budget.metrics, oldestMs: Math.max(0, ...[...outboxes].map((outbox) => outbox.age)) },
+      eventLoopDelayMs: { p99: lag.percentile(99) / 1e6, max: lag.max / 1e6 },
+    }),
     async close() {
       cancelSweep();
+      lag.disable();
       relay.stop();
       const closed = new Promise((resolve) => http.close(resolve));
       http.closeIdleConnections();

@@ -1,0 +1,42 @@
+{
+ "trace": {
+  "round": {
+   "id": "r1",
+   "openAt": 5116,
+   "policy": "compensated",
+   "baselines": {
+    "p1": 10,
+    "p2": 120,
+    "p3": 200
+   }
+  },
+  "events": [
+   {
+    "type": "press",
+    "player": "p1",
+    "round": "r1",
+    "id": "bb26b380ba862fe0-1",
+    "seq": 1,
+    "receivedAt": 5441
+   },
+   {
+    "type": "press",
+    "player": "p2",
+    "round": "r1",
+    "id": "c696a42fbc330607-1",
+    "seq": 2,
+    "receivedAt": 5476
+   },
+   {
+    "type": "marked",
+    "deadline": 5541
+   }
+  ]
+ },
+ "decision": {
+  "status": "won",
+  "winners": [
+   "p2"
+  ]
+ }
+}

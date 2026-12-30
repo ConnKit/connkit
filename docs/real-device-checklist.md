@@ -1,0 +1,65 @@
+# Real device checklist
+
+What still has to be tried on physical phones and laptops. Automated tests cover emulated phones and desktop Chromium only.
+
+**Keep this current.** A change whose behavior depends on a real device, browser, network or screen adds a row in the same pull request. Tick a row only after someone has done it on the devices named in the [log](#log). Untick it if a later change could affect the result. Milestones refer to the [implementation plan](implementation-plan.md).
+
+## Setup
+
+1. Connect a laptop and at least two phones to the same Wi-Fi. Use one iPhone with Safari and one Android phone with Chrome if possible.
+2. Run `pnpm install`, then `pnpm buzzer --lan --stats`. For voting, stop that and run `pnpm voting --lan --stats`.
+3. Open the printed host page on the laptop. If phones cannot connect, see the [README](../README.md#try-the-buzzer).
+
+## Joining (M1)
+
+These two close the M1 gate.
+
+| Done | ID | Do | Expect |
+| --- | --- | --- | --- |
+| [ ] | J1 | Scan the QR code with two phones and join | Both appear on the host page |
+| [ ] | J2 | Disconnect the router from the internet, keep the Wi-Fi on, reload every page and play a round | Everything loads and works |
+
+## Recovery (M2)
+
+Do each on iOS and on Android. "Same player" means that the host's player count does not grow and the name stays.
+
+| iOS | Android | ID | Do | Expect |
+| --- | --- | --- | --- | --- |
+| [ ] | [ ] | R1 | Lock the phone for 10 s, then unlock it | Same player, ready for the next round within a few seconds |
+| [ ] | [ ] | R2 | Lock it for 60 s | As R1. The host shows the player as away in between. |
+| [ ] | [ ] | R3 | Lock it for 3 min | The seat is given up after 90 s. The phone says that the room has expired. After a reload it can join as a new player. |
+| [ ] | [ ] | R4 | Switch to another app for 30 s and come back | As R1 |
+| [ ] | [ ] | R5 | Open several heavy tabs until the browser discards the game's tab, then return to it within 90 s | The page reloads as the same player |
+| [ ] | [ ] | R6 | Turn Wi-Fi off for 15 s and on again | "Reconnecting…", then the same player. Note the time it took. |
+| [ ] | [ ] | R7 | Move between two access points or bands of the same network, several times | Same player each time |
+| [ ] | [ ] | R8 | Press the buzzer while Wi-Fi is off, then turn it on | That press never counts |
+| [ ] | [ ] | R9 | Open the same player page in a second tab by duplicating it | The newest tab plays and the older one says the room was opened somewhere else. If the browser does not copy the tab's storage, the new tab asks for a name instead. Note which. |
+
+| Done | ID | Do | Expect |
+| --- | --- | --- | --- |
+| [ ] | R10 | Reload the host page during an open round | Phones say "Waiting for the host…", the round is cancelled and the same room continues |
+| [ ] | R11 | Close the laptop's lid for 30 s between rounds. The relay runs on it too, so everything stops. | Phones return as the same players, and the next round works |
+
+## Timing (M2)
+
+| Done | ID | Do | Expect |
+| --- | --- | --- | --- |
+| [ ] | T1 | Film two phones side by side in slow motion (240 frames/s) while a round opens, 10 times | Note the difference between the screens. No target is set yet. |
+| [ ] | T2 | Repeat T1 with one iPhone and one Android phone, and with one phone far from the access point | As T1. Also note the round trip the host page shows. |
+| [ ] | T3 | Play 10 rounds with "Allow for each phone's network delay" on, then choose "Save rounds" | Results look plausible to the players. Keep the file with the log entry. |
+
+## Browsers and venue
+
+| Done | ID | Do | Expect |
+| --- | --- | --- | --- |
+| [ ] | B1 | Host from Safari and from Firefox on a laptop, one round each | Works as in Chrome |
+| [ ] | B2 | Join from Firefox on Android | Works as in Chrome |
+| [ ] | B3 | Vote from two phones, change nothing, lock one and return | Totals are right, and the phone still shows its vote |
+| [ ] | B4 | Join with as many phones as you can gather, on the venue's own Wi-Fi, for 30 min | No unexpected disconnects. Keep the `--stats` output. |
+
+## Log
+
+Newest first. Note failures too, and link an issue or a fix.
+
+| Date | Commit | IDs | Devices, OS and browser versions, network | Result |
+| --- | --- | --- | --- | --- |

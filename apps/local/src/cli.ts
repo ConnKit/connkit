@@ -17,6 +17,7 @@ Options
   --port <number>      Port to listen on (default 4000)
   --lan                Accept connections from other devices on the network
   --address <ip>       With --lan, the address to show in links and QR codes
+  --stats              Print load, queue and timing figures every 10 seconds
   -h, --help           Show this help
 `;
 
@@ -28,7 +29,7 @@ function options() {
       allowPositionals: true,
       options: {
         port: { type: "string", default: "4000" }, lan: { type: "boolean", default: false },
-        address: { type: "string" }, help: { type: "boolean", short: "h", default: false },
+        address: { type: "string" }, stats: { type: "boolean", default: false }, help: { type: "boolean", short: "h", default: false },
       },
     });
     if (values.help) return undefined;
@@ -38,7 +39,7 @@ function options() {
     if (!/^\d+$/.test(values.port) || port > 65535) throw new UsageError(`Not a port: ${values.port}`);
     if (values.address !== undefined && !values.lan) throw new UsageError("--address only applies with --lan");
     if (values.address !== undefined && !isIPv4(values.address)) throw new UsageError(`Not an IPv4 address: ${values.address}`);
-    return { directory, port, lan: values.lan, address: values.address };
+    return { directory, port, lan: values.lan, address: values.address, stats: values.stats };
   } catch (error) {
     if (error instanceof UsageError || (error as { code?: string }).code?.startsWith("ERR_PARSE_ARGS")) {
       throw new UsageError((error as Error).message);
@@ -75,6 +76,9 @@ async function main(): Promise<void> {
   } else {
     console.log("Only this computer can connect. Add --lan to let phones join.");
   }
+
+  // One JSON object per line. It holds totals only, never codes, members or messages.
+  if (chosen.stats) setInterval(() => console.log(JSON.stringify(server.metrics())), 10_000).unref();
 
   let stopping = false;
   for (const signal of ["SIGINT", "SIGTERM"] as const) {

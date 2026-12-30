@@ -14,7 +14,7 @@ test("client frame fixtures are classified exactly", () => {
 
 test("every relay frame in the room fixture satisfies the client's validator", () => {
   let count = 0;
-  for (const { expect } of load("room.json").steps) {
+  for (const { expect } of [...load("room.json").steps, ...load("recovery.json").steps]) {
     for (const frame of Object.values(expect).flat()) {
       assert.deepEqual(parseServerFrame(JSON.stringify(frame)), frame);
       count++;
@@ -37,13 +37,18 @@ test("nesting as deep as a frame allows does not throw", () => {
 });
 
 test("a client ignores unknown relay operations and refuses broken frames", () => {
-  assert.equal(parseServerFrame('{"v":1,"op":"marked","seq":4}'), undefined);
+  assert.equal(parseServerFrame('{"v":1,"op":"groups","seq":4}'), undefined);
   assert.deepEqual(parseServerFrame('{"v":1,"op":"error","code":"NEW_CODE","retryable":true}'),
     { v: 1, op: "error", code: "INTERNAL", retryable: true });
   for (const bad of [
     "{", "[]", '{"v":2,"op":"ack","requestId":"r"}', '{"v":1,"op":"ack"}', '{"v":1,"op":"presence","member":"p1","state":"?"}',
     '{"v":1,"op":"message","from":"p1","event":"x","epoch":1,"receivedAt":1}',
     '{"v":1,"op":"welcome","session":"s","role":"host","id":"host","generation":1,"epoch":1,"clockEpoch":"c","status":"active"}',
+    '{"v":1,"op":"welcome","session":"s","role":"host","id":"host","generation":1,"epoch":1,"clockEpoch":"c","status":"active","at":1,"resume":"r","roster":["p1"]}',
+    '{"v":1,"op":"welcome","session":"s","role":"participant","id":"p1","generation":1,"epoch":1,"clockEpoch":"c","status":"active","at":1}',
+    '{"v":1,"op":"message","from":"p1","event":"x","data":1,"epoch":1,"receivedAt":1,"seq":1}',
+    '{"v":1,"op":"hostStatus","status":"pending"}', '{"v":1,"op":"marked","requestId":"r","clockEpoch":"c","deadline":1,"epoch":1}',
+    '{"v":1,"op":"timing","requestId":"r","members":[{"member":"p1"}]}',
   ]) assert.throws(() => parseServerFrame(bad), bad);
 });
 

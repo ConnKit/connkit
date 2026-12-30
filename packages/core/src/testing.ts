@@ -36,6 +36,13 @@ export class FakeClock implements Clock {
     this.advanceTo(this.#now + ms);
   }
 
+  /** When the next timer is due, or undefined if there is none. */
+  get next(): number | undefined {
+    let next: number | undefined;
+    for (const { at } of this.#timers.values()) if (next === undefined || at < next) next = at;
+    return next;
+  }
+
   get pending(): number {
     return this.#timers.size;
   }
@@ -48,5 +55,5 @@ export function sequentialIds(codes: string[] = []): Ids {
     return () => `${prefix}${++n}`;
   };
   const code = next("CODE");
-  return { session: next("s"), ticket: next("ticket-"), clockEpoch: next("c"), code: () => codes.shift() ?? code() };
+  return { session: next("s"), ticket: next("ticket-"), resume: next("resume-"), clockEpoch: next("c"), code: () => codes.shift() ?? code() };
 }

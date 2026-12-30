@@ -1,7 +1,8 @@
-import type { Message } from "@connkit/protocol";
+import type { Link, Marked, Message, Timing } from "@connkit/protocol";
+import type { Clock } from "./clock.ts";
 import { Emitter, type Unsubscribe } from "./emitter.ts";
 import type { ConnKitError } from "./errors.ts";
-import type { SendResult, Session } from "./session.ts";
+import type { ConnectionState, Handlers, SendResult, Session } from "./session.ts";
 
 /** Events an application exchanges. `input` goes from players to the host, `output` from the host to players. */
 export type AppEvents = { input: object; output: object };
@@ -24,7 +25,16 @@ export type Validators<A extends AppEvents> = {
 };
 
 /** Relay clock and order for one input. `seq` increases across every player in the room. */
-export type InputTiming = { readonly seq: number; readonly epoch: number; readonly receivedAt: number };
+export type InputTiming = {
+  readonly seq: number; readonly epoch: number; readonly receivedAt: number;
+  /** Receipt minus half the sender's round trip. An assumption, not an observation. Null until it was measured. */
+  readonly estimatedSentAt: number | null;
+  readonly uncertaintyMs: number | null;
+};
+/** One player's round trip as the relay measures it, without trusting the player's device. */
+export type PlayerTiming = { readonly rttMs: number; readonly jitterMs: number; readonly ageMs: number };
+export type Mark = { readonly seq: number; readonly deadline: number };
+export type ConnectionStats = { readonly state: ConnectionState; readonly rttMs: number | null; readonly jitterMs: number | null; readonly bufferedBytes: number; readonly reconnects: number };
 
 type Table = Record<string, Validator<unknown> | undefined>;
 
@@ -41,12 +51,13 @@ abstract class Room {
     this.#validators = validators as Table;
   }
 
-  protected begin(receive: (frame: Parameters<Parameters<Session["start"]>[0]["frame"]>[0]) => void): void {
+  protected begin(receive: Handlers["frame"]): void {
     this.session.start({
       frame: (frame) => {
-        if (frame.op === "error") this.system.emit("error", this.session.error(frame.code));
+        if (frame.op === "error") this.system.emit("error", this.session.error(frame.code, { retryable: frame.retryable }));
         else receive(frame);
       },
+      state: (state) => this.system.emit("connection", state),
       close: (error) => {
         this.system.emit("close", error);
         this.dispose();
@@ -59,10 +70,29 @@ abstract class Room {
   }
 
   get connected(): boolean {
-    return this.session.open;
+    return this.session.state === "online";
   }
 
-  /** The room ended or the connection was lost. Not called after your own `leave` or `close`. */
+  /** Relay time, shared by every device in the room. */
+  get clock(): Clock {
+    return this.session.clock;
+  }
+
+  get stats(): ConnectionStats {
+    const { state, bufferedBytes, reconnects, clock } = this.session;
+    const { rttMs, jitterMs } = clock.status;
+    return { state, rttMs, jitterMs, bufferedBytes, reconnects };
+  }
+
+  /**
+   * The connection was lost and is being restored, or is back. Messages sent by either side in between are gone,
+   * so exchange the current state after `online`.
+   */
+  onConnection(listener: (state: "online" | "reconnecting") => void): Unsubscribe {
+    return this.system.on("connection", listener);
+  }
+
+  /** The room is over for this device. A lost connection alone does not cause this. Not called after your own `leave` or `close`. */
   onClose(listener: (error: ConnKitError) => void): Unsubscribe {
     return this.system.on("close", listener);
   }
@@ -84,7 +114,7 @@ abstract class Room {
     try {
       return { data: validate(data) };
     } catch {
-      this.system.emit("error", this.session.error("INVALID_DATA", event));
+      this.system.emit("error", this.session.error("INVALID_DATA", { event }));
       return undefined;
     }
   }
@@ -94,55 +124,84 @@ abstract class Room {
 export class Player<A extends AppEvents = AppEvents> {
   readonly id: string;
   readonly #session: Session;
+  readonly #state: () => Link | undefined;
 
-  constructor(id: string, session: Session) {
+  constructor(id: string, session: Session, state: () => Link | undefined) {
     this.id = id;
     this.#session = session;
+    this.#state = state;
+  }
+
+  /** False while they are reconnecting, and after they left. */
+  get online(): boolean {
+    return this.#state() === "online";
   }
 
   /** Sends to this player only. */
   send(...[event, data]: SendArgs<A["output"]>): SendResult {
-    return this.#session.send(event, data, { member: this.id });
+    return this.#session.send(event, data, { member: this.id }, !this.online);
   }
 
-  /** Disconnects this player. They can join again as someone new while the room is open. */
-  kick(): Promise<void> {
-    return this.#session.request({ op: "kick", member: this.id });
+  /** Removes this player, connected or not. They can join again as someone new while the room is open. */
+  async kick(): Promise<void> {
+    await this.#session.request({ op: "kick", member: this.id });
   }
 }
 
 export class HostRoom<A extends AppEvents = AppEvents> extends Room {
   readonly code: string;
   readonly #players = new Map<string, Player<A>>();
+  readonly #links = new Map<string, Link>();
   readonly #joinUrl: (path: string) => string;
 
   constructor(session: Session, code: string, joinUrl: (path: string) => string, validators?: object) {
     super(session, validators);
     this.code = code;
     this.#joinUrl = joinUrl;
-    for (const id of session.welcome.roster ?? []) this.#players.set(id, new Player(id, session));
+    for (const { member, state } of session.welcome.roster ?? []) this.#add(member, state);
     this.begin((frame) => {
       if (frame.op === "message") {
         const player = this.#players.get(frame.from);
         const checked = player && this.check(frame);
         if (!checked) return;
-        const timing: InputTiming = { seq: frame.seq!, epoch: frame.epoch, receivedAt: frame.receivedAt };
+        const { seq, epoch, receivedAt, estimatedSentAt = null, uncertaintyMs = null } = frame;
+        const timing: InputTiming = { seq: seq!, epoch, receivedAt, estimatedSentAt, uncertaintyMs };
         this.events.emit(frame.event, player, checked.data, timing);
       } else if (frame.op === "presence") {
-        if (frame.state === "online") {
-          const player = new Player<A>(frame.member, session);
-          this.#players.set(player.id, player);
-          this.system.emit("join", player);
-        } else {
-          const player = this.#players.get(frame.member);
-          this.#players.delete(frame.member);
-          if (player) this.system.emit("leave", player);
-        }
+        if (frame.state === "departed") this.#remove(frame.member);
+        else this.#presence(frame.member, frame.state);
+      } else if (frame.op === "welcome") {
+        // Catches up with everything that happened while this host was away.
+        const roster = frame.roster ?? [];
+        const present = new Set(roster.map(({ member }) => member));
+        for (const id of [...this.#players.keys()]) if (!present.has(id)) this.#remove(id);
+        for (const { member, state } of roster) if (this.#links.get(member) !== state) this.#presence(member, state);
       }
     });
   }
 
-  /** Current players by ID, in joining order. */
+  #add(id: string, state: Link): Player<A> {
+    const player = new Player<A>(id, this.session, () => this.#links.get(id));
+    this.#players.set(id, player);
+    this.#links.set(id, state);
+    return player;
+  }
+
+  #presence(id: string, state: Link): void {
+    const known = this.#players.get(id);
+    if (!known) return this.system.emit("join", this.#add(id, state));
+    this.#links.set(id, state);
+    this.system.emit("presence", known, state);
+  }
+
+  #remove(id: string): void {
+    const player = this.#players.get(id);
+    this.#players.delete(id);
+    this.#links.delete(id);
+    if (player) this.system.emit("leave", player);
+  }
+
+  /** Current players by ID, in joining order. Includes those who are reconnecting. */
   get players(): ReadonlyMap<string, Player<A>> {
     return this.#players;
   }
@@ -160,8 +219,34 @@ export class HostRoom<A extends AppEvents = AppEvents> extends Room {
     return this.system.on("join", listener);
   }
 
+  /**
+   * A player lost its connection, or has a new one. `online` can come without `disconnected` before it. Either way
+   * they missed what was sent in between, so send them the current state.
+   */
+  onPresence(listener: (player: Player<A>, state: "online" | "disconnected") => void): Unsubscribe {
+    return this.system.on("presence", listener);
+  }
+
+  /** A player left, was kicked, or did not come back in time. */
   onLeave(listener: (player: Player<A>) => void): Unsubscribe {
     return this.system.on("leave", listener);
+  }
+
+  /**
+   * Resolves once this host has received every input that reached the relay up to `deadline`, a relay time at most a
+   * minute ahead. Inputs that arrive later have a later `receivedAt`. Rejects if the connection is lost first.
+   */
+  async mark(deadline: number): Promise<Mark> {
+    const { clock } = this.session;
+    const reply = await this.session.request({ op: "mark", clockEpoch: clock.status.epoch, deadline }, Math.max(0, deadline - clock.now()));
+    const { seq } = reply as Marked;
+    return { seq, deadline };
+  }
+
+  /** Round trips by player ID. Players without a usable measurement are missing. */
+  async timing(): Promise<ReadonlyMap<string, PlayerTiming>> {
+    const { members } = (await this.session.request({ op: "timing" })) as Timing;
+    return new Map(members.map(({ member, rttMs, jitterMs, ageMs }) => [member, { rttMs, jitterMs, ageMs }]));
   }
 
   /** Sends to every player, not back to the host. */
@@ -172,6 +257,7 @@ export class HostRoom<A extends AppEvents = AppEvents> extends Room {
   protected override dispose(): void {
     super.dispose();
     this.#players.clear();
+    this.#links.clear();
   }
 
   /** Ends the room for everyone and frees its code. */
@@ -184,15 +270,32 @@ export class HostRoom<A extends AppEvents = AppEvents> extends Room {
 export class Participant<A extends AppEvents = AppEvents> extends Room {
   readonly #nonce: string;
   #inputs = 0;
+  #hostOnline: boolean;
 
   constructor(session: Session, validators?: object) {
     super(session, validators);
     // Unlike crypto.randomUUID, this also works on a LAN page served over plain HTTP.
     this.#nonce = Array.from(crypto.getRandomValues(new Uint8Array(8)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+    this.#hostOnline = session.welcome.status === "active";
     this.begin((frame) => {
-      const checked = frame.op === "message" ? this.check(frame) : undefined;
-      if (frame.op === "message" && checked) this.events.emit(frame.event, checked.data);
+      if (frame.op === "message") {
+        const checked = this.check(frame);
+        if (checked) this.events.emit(frame.event, checked.data);
+      } else if (frame.op === "hostStatus" || (frame.op === "welcome" && (frame.status === "active") !== this.#hostOnline)) {
+        this.#hostOnline = frame.status === "active";
+        this.system.emit("host", this.#hostOnline);
+      }
     });
+  }
+
+  /** False while the host is reconnecting. Inputs are refused until it is back. */
+  get hostOnline(): boolean {
+    return this.#hostOnline;
+  }
+
+  /** The host lost its connection, or has a new one and may have missed inputs. */
+  onHostChange(listener: (online: boolean) => void): Unsubscribe {
+    return this.system.on("host", listener);
   }
 
   get id(): string {
@@ -203,9 +306,9 @@ export class Participant<A extends AppEvents = AppEvents> extends Room {
     return this.events.on(event, listener);
   }
 
-  /** Sends to the host. Never queued: a message sent while disconnected is dropped, not delivered late. */
+  /** Sends to the host. Never queued: a message sent while disconnected or paused is dropped, not delivered late. */
   send(...[event, data]: SendArgs<A["input"]>): SendResult {
-    return this.session.send(event, data);
+    return this.session.send(event, data, undefined, !this.#hostOnline);
   }
 
   /** An ID for one user action, so the host can ignore a repeat. */

@@ -17,5 +17,6 @@ export const systemIds: Ids = {
   session: () => randomBytes(12).toString("base64url"),
   clockEpoch: () => randomBytes(6).toString("base64url"),
   ticket: () => randomBytes(32).toString("base64url"),
+  resume: () => randomBytes(32).toString("base64url"),
   code: () => Array.from({ length: 6 }, () => CODE_ALPHABET[randomInt(CODE_ALPHABET.length)]).join(""),
 };

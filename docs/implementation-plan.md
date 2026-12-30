@@ -54,6 +54,8 @@ Keep dependency direction toward protocol and core. The SDK cannot import server
 
 **Gate** — Replay a saved input trace deterministically. Inject a delayed input that changes the winner before the marker. Verify an input after closure cannot change it. Show measured skew separately from estimated RTT. No queued buzz is replayed after reconnect.
 
+**Status** — Implemented. The gate passes in simulation and in desktop Chromium, as [recorded](results/m2.md). Sleep and tab restoration still have to be tried on real phones, together with the open part of the M1 gate.
+
 ## M3 — Recover an event on a second device
 
 1. Implement revisioned public snapshots and host-only checkpoints against memory and SQLite. Add migration and restart tests. Document when an acknowledgment implies disk persistence.
@@ -110,7 +112,7 @@ These are proposed engineering targets for a declared test environment, not meas
 | Audience | Ramp to 1k, 2.5k, 5k. Submit one 128 B vote each over 2 s | Account for all accepted inputs, verify zero unsolicited response frames to host, record p99 submit acknowledgment and result-read latency and peak memory, report sustainable ceiling |
 | Soak | Repeat create, join, expire and reuse for 8 h | No accumulating timers, stale slots or unbounded retained heap |
 
-Run deterministic unit and protocol tests per change. Run browser integration on merge, fault and load suites before each beta, and real iOS Safari and Android Chrome checks before releases. Treat cross-room delivery, leaked credentials, double host authority or silently lost acknowledged checkpoints as release blockers.
+Run deterministic unit and protocol tests per change. Run browser integration on merge, fault and load suites before each beta, and real iOS Safari and Android Chrome checks before releases. The [real device checklist](real-device-checklist.md) tracks what is still open. Every milestone adds its own rows. Treat cross-room delivery, leaked credentials, double host authority or silently lost acknowledged checkpoints as release blockers.
 
 ## LGS migration pilot
 

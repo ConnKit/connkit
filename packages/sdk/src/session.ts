@@ -1,172 +1,436 @@
 import {
   byteLength, dataBytes, isErrorCode, LIMITS, parseServerFrame,
-  type ClientFrame, type ErrorCode as RelayCode, type Json, type Role, type ServerFrame, type Target, type Welcome,
+  type Ack, type ClientFrame, type Json, type Marked, type Role, type ServerFrame, type Target, type Timing, type Welcome,
 } from "@connkit/protocol";
-import { ConnKitError, type ErrorCode, type Messages } from "./errors.ts";
+import { RelayClock } from "./clock.ts";
+import { ConnKitError, type ErrorCode, type ErrorDetails, type Messages } from "./errors.ts";
+import type { Platform } from "./platform.ts";
 
-export type SendResult = "SENT" | "DISCONNECTED" | "BACKPRESSURE";
+/** `PAUSED` means that this side is connected and the recipient is not. Whatever is not `SENT` is dropped, never sent later. */
+export type SendResult = "SENT" | "DISCONNECTED" | "PAUSED" | "BACKPRESSURE";
+export type ConnectionState = "online" | "reconnecting" | "closed";
+export type Ticket = { url: string; ticket: string };
 
 export const TIMEOUT_MS = 10_000;
+/** A lost network answers nothing, so while reconnecting it is better to start over soon. The rest suits slow networks. */
+const RETRY_TIMEOUT_MS = { first: 2_500, rest: 5_000 };
+const RETRY_MS = { first: 250, most: 8_000 };
+/** Attempts to deliver a goodbye that was requested while reconnecting. */
+const FAREWELL_ATTEMPTS = 6;
+
+/** Pings find dead connections, which browsers do not report, and are samples for the clock. */
+const PING_MS = 2_000;
+const SILENCE_MS = 4_000;
+/** After waking up, when the connection is suspect. */
+const SUSPECT_MS = 2_000;
+const STARTUP_SAMPLES = 8;
+const STARTUP_MS = 60;
+/** A timer this late means that the page was frozen, or was too busy to read what had arrived. */
+const FROZEN_MS = 1_000;
+
 /** Unsent bytes at which `send` reports BACKPRESSURE instead of growing the browser's queue. */
 const MAX_BUFFERED = 256 * 1024;
-/** The relay closes the socket right after these, so they are reported through `onClose` alone. */
-const TERMINAL: ReadonlySet<RelayCode> = new Set(["CLOSED", "EXPIRED", "KICKED", "INVALID_CREDENTIAL"]);
+/** Nothing the client could retry changes these. */
+const TERMINAL: ReadonlySet<ErrorCode> = new Set(["CLOSED", "EXPIRED", "KICKED", "REPLACED", "INVALID_CREDENTIAL", "VERSION_UNSUPPORTED", "NOT_FOUND"]);
 
-type Pending = { resolve: () => void; reject: (error: ConnKitError) => void; timer: ReturnType<typeof setTimeout> };
+type Reply = Ack | Marked | Timing;
+type Pending = { resolve: (reply: Reply) => void; reject: (error: ConnKitError) => void; cancel: () => void };
 export type Handlers = {
-  frame: (frame: Exclude<ServerFrame, { op: "welcome" | "ack" }>) => void;
-  /** Not called when this side asked to close. */
+  /** A `welcome` is passed on when it follows a reconnect. */
+  frame: (frame: Exclude<ServerFrame, Reply | { op: "pong" }>) => void;
+  state: (state: "online" | "reconnecting") => void;
+  /** The end. Not called when this side asked for it. */
   close: (error: ConnKitError) => void;
 };
+export type SessionOptions = {
+  platform: Platform;
+  messages: Messages;
+  expected: { session: string; role: Role };
+  /** Exchanges the resume secret for a ticket. */
+  renew: (resume: string, timeoutMs: number) => Promise<Ticket>;
+  /** Called with each new secret, and with undefined once there is nothing to return to. */
+  remember: (resume: string | undefined) => void;
+};
 
-/** One authenticated socket: handshake, request correlation and closing. */
+/** One membership of a room, over as many sockets as it takes. */
 export class Session {
-  readonly welcome: Welcome;
-  readonly #socket: WebSocket;
-  readonly #messages: Messages;
+  readonly clock: RelayClock;
+  readonly #options: SessionOptions;
+  readonly #platform: Platform;
   readonly #pending = new Map<string, Pending>();
+  readonly #stopWaking: () => void;
+  #welcome: Welcome | undefined;
+  #state: ConnectionState = "reconnecting";
+  #socket: WebSocket | undefined;
   #requests = 0;
+  #reconnects = 0;
   #handlers: Handlers | undefined;
   #backlog: (() => void)[] | undefined = [];
-  #open = true;
-  #terminal: RelayCode | undefined;
+  /** Requested by the application while there was no socket to say it on. */
+  #farewell: "leave" | "close" | undefined;
+  #farewellAttempts = 0;
+  #cancelPing = () => {};
+  #cancelWatch = () => {};
+  #watching = false;
+  /** Starts the next attempt now, whether the loop is waiting or stuck in one that the network has overtaken. */
+  #hurry = () => {};
+  /** Gives up on a socket that has not been welcomed. */
+  #abort = () => {};
+  /** Send times of pings whose answers still say something about the clock. */
+  readonly #asked = new Set<number>();
+  #drift: number;
 
-  static connect(url: string, ticket: string, expected: { session: string; role: Role }, messages: Messages): Promise<Session> {
-    return new Promise((resolve, reject) => {
-      const socket = new WebSocket(url);
-      let session: Session | undefined;
-      const fail = (code: ErrorCode, cause?: unknown) => {
-        clearTimeout(timer);
-        socket.close();
-        reject(new ConnKitError(code, messages, { cause }));
-      };
-      const timer = setTimeout(() => fail("UNREACHABLE"), TIMEOUT_MS);
-      socket.onopen = () => socket.send(JSON.stringify({ v: 1, op: "hello", ticket } satisfies ClientFrame));
-      socket.onmessage = ({ data }) => {
-        let frame: ServerFrame | undefined;
-        try {
-          frame = parseServerFrame(String(data));
-        } catch (error) {
-          if (session) return session.#lost("INVALID_DATA");
-          return fail("INVALID_DATA", error);
-        }
-        if (!frame) return;
-        if (session) return session.#receive(frame);
-        if (frame.op === "error") return fail(frame.code);
-        if (frame.op !== "welcome" || frame.session !== expected.session || frame.role !== expected.role) return fail("INVALID_DATA");
-        clearTimeout(timer);
-        session = new Session(socket, frame, messages);
-        resolve(session);
-      };
-      socket.onclose = ({ reason }) => {
-        const code = isErrorCode(reason) ? reason : undefined;
-        if (session) session.#lost(code ?? session.#terminal ?? "DISCONNECTED");
-        else fail(code ?? "UNREACHABLE");
-      };
-    });
+  static async connect(ticket: Ticket, options: SessionOptions): Promise<Session> {
+    const session = new Session(options);
+    try {
+      await session.#attempt(ticket, TIMEOUT_MS);
+    } catch (error) {
+      session.#stopWaking();
+      throw error;
+    }
+    return session;
   }
 
-  private constructor(socket: WebSocket, welcome: Welcome, messages: Messages) {
-    this.#socket = socket;
-    this.welcome = welcome;
-    this.#messages = messages;
+  private constructor(options: SessionOptions) {
+    this.#options = options;
+    this.#platform = options.platform;
+    this.#drift = this.#platform.wall() - this.#platform.now();
+    this.clock = new RelayClock(this.#platform);
+    this.#stopWaking = this.#platform.onWake((reason) => this.#wake(reason === "foreground"));
   }
 
-  get open(): boolean {
-    return this.#open;
+  get welcome(): Welcome {
+    return this.#welcome!;
+  }
+
+  get state(): ConnectionState {
+    return this.#state;
+  }
+
+  get reconnects(): number {
+    return this.#reconnects;
+  }
+
+  get bufferedBytes(): number {
+    return this.#socket?.bufferedAmount ?? 0;
   }
 
   /** Frames already received are delivered on the next task, after the caller had a chance to add listeners. */
   start(handlers: Handlers): void {
     this.#handlers = handlers;
-    setTimeout(() => {
+    this.#platform.after(0, () => {
       const backlog = this.#backlog!;
       for (let deliver; (deliver = backlog.shift()); ) deliver();
       this.#backlog = undefined;
     });
   }
 
-  error(code: ErrorCode, event?: string): ConnKitError {
-    return new ConnKitError(code, this.#messages, event === undefined ? {} : { event });
+  error(code: ErrorCode, options?: ErrorDetails): ConnKitError {
+    return new ConnKitError(code, this.#options.messages, options);
   }
 
   /** Local result only. The relay or the network may still lose the message. */
-  send(event: string, data: unknown, to?: Target): SendResult {
+  send(event: string, data: unknown, to?: Target, paused = false): SendResult {
     const size = dataBytes(data);
-    if (event === "" || size === undefined) throw this.error("INVALID_DATA", event);
-    if (byteLength(event) > LIMITS.eventNameBytes || size > LIMITS.eventBytes) throw this.error("TOO_LARGE", event);
-    if (!this.#open || this.#socket.readyState !== WebSocket.OPEN) return "DISCONNECTED";
+    if (event === "" || size === undefined) throw this.error("INVALID_DATA", { event });
+    if (byteLength(event) > LIMITS.eventNameBytes || size > LIMITS.eventBytes) throw this.error("TOO_LARGE", { event });
+    if (this.#state !== "online" || this.#socket?.readyState !== 1) return "DISCONNECTED";
+    if (paused) return "PAUSED";
     if (this.#socket.bufferedAmount > MAX_BUFFERED) return "BACKPRESSURE";
     this.#transmit({ v: 1, op: "send", event, data: data as Json, ...(to === undefined ? {} : { to }) });
     return "SENT";
   }
 
-  /** Resolves when the relay acknowledges it. */
-  request(body: { op: "kick"; member: string }): Promise<void> {
-    if (!this.#open) return Promise.reject(this.error("DISCONNECTED"));
+  /** Resolves with the relay's answer, which may take `waitMs` longer than usual. Fails if the connection is lost first. */
+  request(body: { op: "kick"; member: string } | { op: "mark"; clockEpoch: string; deadline: number } | { op: "timing" }, waitMs = 0): Promise<Reply> {
+    if (this.#state !== "online") return Promise.reject(this.error("DISCONNECTED"));
     const requestId = `r${++this.#requests}`;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => this.#settle(requestId)?.reject(this.error("UNREACHABLE")), TIMEOUT_MS);
-      this.#pending.set(requestId, { resolve, reject, timer });
+      const cancel = this.#platform.after(waitMs + TIMEOUT_MS, () => this.#settle(requestId)?.reject(this.error("UNREACHABLE")));
+      this.#pending.set(requestId, { resolve, reject, cancel });
       this.#transmit({ v: 1, requestId, ...body });
     });
   }
 
   /** Ends the session from this side. Nothing is delivered afterwards. */
   end(op: "leave" | "close"): void {
-    if (!this.#open) return this.#shut("DISCONNECTED"); // Drops whatever was still waiting to be delivered.
-    this.#transmit({ v: 1, op, requestId: `r${++this.#requests}` });
-    this.#shut("DISCONNECTED");
-    // The browser sends what is queued before it closes.
-    this.#socket.close(1000);
+    const before = this.#state;
+    this.#stop("DISCONNECTED");
+    this.#handlers = undefined;
+    if (this.#backlog) this.#backlog.length = 0;
+    if (before === "online") this.#sayGoodbye(op);
+    // Otherwise the relay would hold the seat, or the whole room, until its grace period is over.
+    if (before === "reconnecting") {
+      this.#farewell = op;
+      this.#farewellAttempts = FAREWELL_ATTEMPTS;
+      this.#hurry();
+    }
   }
 
+  // One socket, from its ticket to its loss.
+
+  #attempt({ url, ticket }: Ticket, timeoutMs: number): Promise<void> {
+    const { expected } = this.#options;
+    return new Promise((resolve, reject) => {
+      const socket = this.#platform.socket(url);
+      let welcomed = false;
+      const detach = () => {
+        cancel();
+        socket.onopen = socket.onmessage = socket.onclose = null;
+        socket.close();
+      };
+      const fail = (code: ErrorCode, details: ErrorDetails = {}) => {
+        detach();
+        this.#abort = () => {};
+        reject(this.error(code, details));
+      };
+      this.#abort = () => fail("UNREACHABLE");
+      const cancel = this.#platform.after(timeoutMs, () => fail("UNREACHABLE"));
+      socket.onopen = () => socket.send(JSON.stringify({ v: 1, op: "hello", ticket } satisfies ClientFrame));
+      socket.onmessage = ({ data }) => {
+        let frame: ServerFrame | undefined;
+        try {
+          frame = parseServerFrame(String(data));
+        } catch (error) {
+          return welcomed ? this.#fail("INVALID_DATA") : fail("INVALID_DATA", { cause: error });
+        }
+        if (!frame) return;
+        if (welcomed) return this.#receive(frame);
+        if (frame.op === "error") return fail(frame.code, { retryable: frame.retryable });
+        if (frame.op !== "welcome" || frame.session !== expected.session || frame.role !== expected.role) return fail("INVALID_DATA");
+        welcomed = true;
+        cancel();
+        this.#abort = () => {};
+        this.#bind(socket, frame);
+        resolve();
+      };
+      socket.onclose = ({ reason }) => {
+        const code = isErrorCode(reason) ? reason : undefined;
+        if (!welcomed) return fail(code ?? "UNREACHABLE");
+        if (code && TERMINAL.has(code)) return this.#fail(code);
+        this.#lose();
+      };
+    });
+  }
+
+  #bind(socket: WebSocket, welcome: Welcome): void {
+    const again = this.#welcome !== undefined;
+    this.#socket = socket;
+    this.#welcome = welcome;
+    if (this.#farewell) return this.#sayGoodbye(this.#farewell);
+    // Before the first ping, which makes the relay forget the previous secret.
+    this.#options.remember(welcome.resume);
+    this.#state = "online";
+    this.clock.begin(welcome.clockEpoch, welcome.at);
+    this.#ping(STARTUP_SAMPLES - 1);
+    if (!again) return;
+    this.#reconnects++;
+    this.#deliver(() => this.#handlers?.frame(welcome));
+    this.#deliver(() => this.#handlers?.state("online"));
+  }
+
+  /** Lets go of the socket, whatever state it is in. Nothing it still delivers is heard. */
+  #unbind(): void {
+    this.#cancelPing();
+    this.#cancelWatch();
+    this.#asked.clear();
+    const socket = this.#socket;
+    this.#socket = undefined;
+    if (!socket) return;
+    socket.onopen = socket.onmessage = socket.onclose = null;
+    socket.close();
+  }
+
+  #sayGoodbye(op: "leave" | "close"): void {
+    this.#farewell = undefined;
+    if (this.#socket?.readyState === 1) this.#transmit({ v: 1, op, requestId: `r${++this.#requests}` });
+    this.#unbind(); // The browser sends what is queued before it closes.
+  }
+
+  /** The connection failed but the membership may not have. */
+  #lose(): void {
+    if (this.#state !== "online") return;
+    this.#unbind();
+    this.#state = "reconnecting";
+    this.#rejectAll("DISCONNECTED");
+    this.#deliver(() => this.#handlers?.state("reconnecting"));
+    void this.#reconnect();
+  }
+
+  async #reconnect(): Promise<void> {
+    let hurried = false;
+    for (let attempt = 0; ; attempt++) {
+      const most = Math.min(RETRY_MS.first * 2 ** attempt, RETRY_MS.most);
+      if (!hurried) await new Promise<void>((resolve) => {
+        const cancel = this.#platform.after(most / 2 + (this.#platform.random() * most) / 2, resolve);
+        this.#hurry = () => {
+          cancel();
+          resolve();
+        };
+      });
+      hurried = false;
+      const interrupted = new Promise<never>((_, reject) => {
+        this.#hurry = () => {
+          hurried = true;
+          attempt = -1; // The network changed, so its history says nothing.
+          this.#abort();
+          reject(this.error("UNREACHABLE"));
+        };
+      });
+      interrupted.catch(() => {});
+      if (this.#farewell && this.#farewellAttempts-- === 0) this.#farewell = undefined;
+      if (this.#done) return;
+      const timeoutMs = attempt === 0 ? RETRY_TIMEOUT_MS.first : RETRY_TIMEOUT_MS.rest;
+      let ticket: Ticket;
+      try {
+        ticket = await Promise.race([this.#options.renew(this.welcome.resume, timeoutMs), interrupted]);
+      } catch (error) {
+        const { code } = error as ConnKitError;
+        if (TERMINAL.has(code)) return this.#fail(code);
+        continue;
+      }
+      if (this.#done) return;
+      try {
+        await this.#attempt(ticket, timeoutMs);
+        this.#hurry = () => {};
+        return;
+      } catch (error) {
+        const { code } = error as ConnKitError;
+        // A ticket can expire on a slow network or be overtaken by a newer one. Only the secret decides.
+        if (TERMINAL.has(code) && code !== "INVALID_CREDENTIAL") return this.#fail(code);
+      }
+    }
+  }
+
+  get #done(): boolean {
+    return this.#state === "closed" && this.#farewell === undefined;
+  }
+
+  /** The membership is over. */
+  #fail(code: ErrorCode): void {
+    this.#farewell = undefined;
+    if (this.#state === "closed") return this.#unbind();
+    this.#stop(code);
+    this.#unbind();
+    this.#deliver(() => {
+      const handlers = this.#handlers;
+      this.#handlers = undefined;
+      handlers?.close(this.error(code));
+    });
+  }
+
+  #stop(code: ErrorCode): void {
+    if (this.#state === "closed") return;
+    this.#state = "closed";
+    this.#cancelPing();
+    this.#cancelWatch();
+    this.#stopWaking();
+    this.clock.stop();
+    this.#rejectAll(code);
+    this.#options.remember(undefined);
+  }
+
+  // Liveness and clock samples.
+
+  /** Pings now, `quick` more times in short succession, then at the normal pace. */
+  #ping(quick: number, silenceMs = SILENCE_MS): void {
+    this.#cancelPing();
+    if (this.#slept()) quick = STARTUP_SAMPLES - 1;
+    const t1 = this.#platform.now();
+    this.#asked.add(t1);
+    this.#transmit({ v: 1, op: "ping", t1 });
+    this.#watch(silenceMs);
+    const wait = quick > 0 ? STARTUP_MS : PING_MS * (0.9 + this.#platform.random() * 0.2);
+    this.#cancelPing = this.#platform.after(wait, () => this.#ping(quick - 1));
+  }
+
+  /** Whether the local clock stood still while the device slept. (Or someone set the time, which costs only a resync.) */
+  #slept(): boolean {
+    const drift = this.#platform.wall() - this.#platform.now();
+    if (Math.abs(drift - this.#drift) <= FROZEN_MS) return false;
+    this.#drift = drift;
+    this.#distrustClock();
+    return true;
+  }
+
+  #distrustClock(): void {
+    this.#asked.clear(); // Answers to earlier pings span the sleep.
+    this.clock.distrust();
+  }
+
+  #watch(silenceMs: number): void {
+    if (this.#watching) return;
+    this.#watching = true;
+    const due = this.#platform.now() + silenceMs;
+    const cancel = this.#platform.after(silenceMs, () => {
+      this.#watching = false;
+      // Answers may be waiting behind this timer. Ask again before giving up.
+      if (this.#platform.now() - due > FROZEN_MS) this.#ping(0, SUSPECT_MS);
+      else this.#lose();
+    });
+    this.#cancelWatch = () => {
+      this.#watching = false;
+      cancel();
+    };
+  }
+
+  #wake(foreground: boolean): void {
+    if (foreground) this.#distrustClock();
+    if (this.#state !== "online") return this.#hurry();
+    this.#cancelWatch();
+    this.#ping(STARTUP_SAMPLES - 1, SUSPECT_MS);
+  }
+
+  // Frames.
+
   #transmit(frame: ClientFrame): void {
-    this.#socket.send(JSON.stringify(frame));
+    this.#socket?.send(JSON.stringify(frame));
   }
 
   #settle(requestId: string): Pending | undefined {
     const pending = this.#pending.get(requestId);
-    if (pending) {
-      clearTimeout(pending.timer);
-      this.#pending.delete(requestId);
-    }
+    pending?.cancel();
+    this.#pending.delete(requestId);
     return pending;
   }
 
+  #rejectAll(code: ErrorCode): void {
+    for (const requestId of [...this.#pending.keys()]) this.#settle(requestId)!.reject(this.error(code));
+  }
+
   #receive(frame: ServerFrame): void {
-    if (!this.#open || frame.op === "welcome") return;
-    if (frame.op === "ack") return void this.#settle(frame.requestId)?.resolve();
-    if (frame.op === "error") {
-      const pending = frame.requestId === undefined ? undefined : this.#settle(frame.requestId);
-      if (pending) return pending.reject(this.error(frame.code));
-      if (TERMINAL.has(frame.code)) return void (this.#terminal = frame.code);
-    }
+    if (this.#state !== "online") return;
+    this.#cancelWatch();
     const isHost = this.welcome.role === "host";
-    if ((frame.op === "message" && (frame.seq !== undefined) !== isHost) || (frame.op === "presence" && !isHost)) {
-      return this.#lost("INVALID_DATA");
+    switch (frame.op) {
+      case "pong":
+        if (this.#slept()) return this.#ping(STARTUP_SAMPLES - 1);
+        if (this.#asked.delete(frame.t1)) this.clock.sample({ ...frame, t4: this.#platform.now() });
+        return;
+      case "ack":
+      case "marked":
+      case "timing":
+        // In line with other frames: a marker promises that the application has seen every input before it.
+        return this.#deliver(() => this.#settle(frame.requestId)?.resolve(frame));
+      case "error": {
+        const pending = frame.requestId === undefined ? undefined : this.#settle(frame.requestId);
+        if (pending) return pending.reject(this.error(frame.code, { retryable: frame.retryable }));
+        if (TERMINAL.has(frame.code) && frame.code !== "NOT_FOUND") return this.#fail(frame.code);
+        break;
+      }
+      case "message":
+        if ((frame.seq !== undefined) !== isHost) return this.#fail("INVALID_DATA");
+        break;
+      case "presence":
+        if (!isHost) return this.#fail("INVALID_DATA");
+        break;
+      case "hostStatus":
+        if (isHost) return this.#fail("INVALID_DATA");
+        break;
+      case "welcome":
+        return;
     }
     this.#deliver(() => this.#handlers?.frame(frame));
-  }
-
-  #lost(code: ErrorCode): void {
-    if (!this.#open) return;
-    const handlers = this.#handlers;
-    const backlog = this.#backlog;
-    const tell = () => handlers?.close(this.error(code));
-    this.#shut(code, true);
-    this.#socket.close();
-    if (backlog) backlog.push(() => (handlers ?? this.#handlers)?.close(this.error(code)));
-    else tell();
-  }
-
-  #shut(code: ErrorCode, keepBacklog = false): void {
-    this.#open = false;
-    if (!keepBacklog) {
-      if (this.#backlog) this.#backlog.length = 0;
-      this.#handlers = undefined;
-    }
-    for (const requestId of [...this.#pending.keys()]) this.#settle(requestId)!.reject(this.error(code));
   }
 
   #deliver(call: () => void): void {

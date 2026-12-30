@@ -260,6 +260,25 @@ importers:
         specifier: 'catalog:'
         version: 7.1.2
 
+  examples/voting:
+    dependencies:
+      '@connkit/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
+      uqr:
+        specifier: 'catalog:'
+        version: 0.1.3
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.12
+      esbuild:
+        specifier: 'catalog:'
+        version: 0.28.2
+      typescript:
+        specifier: 'catalog:'
+        version: 7.1.2
+
   packages/core:
     dependencies:
       '@connkit/protocol':
@@ -324,9 +343,15 @@ importers:
 
   tests/e2e:
     devDependencies:
+      '@connkit/core':
+        specifier: workspace:*
+        version: link:../../packages/core
       '@connkit/example-buzzer':
         specifier: workspace:*
         version: link:../../examples/buzzer
+      '@connkit/example-voting':
+        specifier: workspace:*
+        version: link:../../examples/voting
       '@connkit/server':
         specifier: workspace:*
         version: link:../../apps/local
@@ -336,6 +361,30 @@ importers:
       playwright:
         specifier: 'catalog:'
         version: 1.66.1
+      typescript:
+        specifier: 'catalog:'
+        version: 7.1.2
+
+  tests/faults:
+    devDependencies:
+      '@connkit/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@connkit/example-buzzer':
+        specifier: workspace:*
+        version: link:../../examples/buzzer
+      '@connkit/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
+      '@connkit/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
+      '@connkit/server':
+        specifier: workspace:*
+        version: link:../../apps/local
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.12
       typescript:
         specifier: 'catalog:'
         version: 7.1.2

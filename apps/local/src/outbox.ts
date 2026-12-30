@@ -9,13 +9,46 @@ export type QueueLimits = {
   totalBytes: number;
 };
 
+/** Frame header of a WebSocket control frame. */
+const CONTROL_BYTES = 2;
+
+export type QueueMetrics = {
+  bytes: number;
+  /** Highest totals so far, for all sockets and for any one of them. */
+  peakBytes: number;
+  peakSocketBytes: number;
+  /** Age of the oldest write that is still waiting. */
+  oldestMs: number;
+  /** Sockets cut off for being slow, by the limit they hit. */
+  dropped: { size: number; age: number; total: number };
+};
+
 /** Shared by every socket so that many slow ones together cannot exhaust memory. */
 export class QueueBudget {
   readonly limits: QueueLimits;
   used = 0;
+  #peak = 0;
+  #peakSocket = 0;
+  readonly dropped = { size: 0, age: 0, total: 0 };
 
   constructor(limits: QueueLimits) {
     this.limits = limits;
+  }
+
+  /** Why a socket holding `held` bytes may not queue `bytes` more. */
+  refuses(held: number, bytes: number): "size" | "total" | undefined {
+    if (held + bytes > this.limits.socketBytes) return "size";
+    return this.used + bytes > this.limits.totalBytes ? "total" : undefined;
+  }
+
+  take(bytes: number, held: number): void {
+    this.used += bytes;
+    this.#peak = Math.max(this.#peak, this.used);
+    this.#peakSocket = Math.max(this.#peakSocket, held);
+  }
+
+  get metrics(): Omit<QueueMetrics, "oldestMs"> {
+    return { bytes: this.used, peakBytes: this.#peak, peakSocketBytes: this.#peakSocket, dropped: { ...this.dropped } };
   }
 }
 
@@ -26,6 +59,7 @@ export class Outbox implements Connection {
   readonly #clock: Clock;
   readonly #pending: { bytes: number; at: number }[] = [];
   #bytes = 0;
+  #cutOff = false;
 
   constructor(socket: WebSocket, budget: QueueBudget, clock: Clock) {
     this.#socket = socket;
@@ -39,15 +73,27 @@ export class Outbox implements Connection {
   }
 
   send(text: string): void {
+    this.#write(Buffer.byteLength(text), (done) => this.#socket.send(text, done));
+  }
+
+  /** Counted like everything else. A client that never reads could otherwise pile these up. */
+  ping(id: string): void {
+    this.#write(Buffer.byteLength(id) + CONTROL_BYTES, (done) => this.#socket.ping(id, false, done));
+  }
+
+  pong(data: Buffer): void {
+    this.#write(data.length + CONTROL_BYTES, (done) => this.#socket.pong(data, false, done));
+  }
+
+  #write(bytes: number, write: (done: () => void) => void): void {
     if (this.#socket.readyState !== this.#socket.OPEN) return;
-    const bytes = Buffer.byteLength(text);
-    const { socketBytes, totalBytes } = this.#budget.limits;
-    if (this.#bytes + bytes > socketBytes || this.#budget.used + bytes > totalBytes || this.stalled()) return this.#socket.terminate();
+    const refused = this.stalled() ? "age" : this.#budget.refuses(this.#bytes, bytes);
+    if (refused) return this.#cut(refused);
     this.#pending.push({ bytes, at: this.#clock.now() });
     this.#bytes += bytes;
-    this.#budget.used += bytes;
+    this.#budget.take(bytes, this.#bytes);
     // Called in order once the kernel accepts the bytes.
-    this.#socket.send(text, () => {
+    write(() => {
       const sent = this.#pending.shift();
       if (!sent) return; // Settled by the close handler.
       this.#bytes -= sent.bytes;
@@ -59,12 +105,28 @@ export class Outbox implements Connection {
     this.#socket.close(code, reason);
   }
 
-  stalled(): boolean {
+  abort(): void {
+    this.#socket.terminate();
+  }
+
+  /** How long the oldest write has been waiting. */
+  get age(): number {
     const oldest = this.#pending[0];
-    return oldest !== undefined && this.#clock.now() - oldest.at > this.#budget.limits.ageMs;
+    return oldest === undefined ? 0 : this.#clock.now() - oldest.at;
+  }
+
+  stalled(): boolean {
+    return this.age > this.#budget.limits.ageMs;
   }
 
   sweep(): void {
-    if (this.stalled()) this.#socket.terminate();
+    if (this.stalled() && this.#socket.readyState !== this.#socket.CLOSED) this.#cut("age");
+  }
+
+  #cut(reason: keyof QueueMetrics["dropped"]): void {
+    if (this.#cutOff) return; // Still closing, and already counted.
+    this.#cutOff = true;
+    this.#budget.dropped[reason]++;
+    this.#socket.terminate();
   }
 }

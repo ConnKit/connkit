@@ -100,6 +100,8 @@ Prototype it before M5 if cluster operation looks like the main cost.
 
 The specification is incomplete or ambiguous in these places. The prototype's choice is a proposal for M1.
 
+All are now settled. M1 and M2 recorded their answers under [Rules fixed in M1](../specification.md#rules-fixed-in-m1) and [Rules fixed in M2](../specification.md#rules-fixed-in-m2). Items 5 to 7 were implemented in M2. The age limit of item 8 has been enforced and tested since M1, and M2 added its metrics.
+
 1. **Host messages.** The specification shows only participant-to-host `message` frames. The prototype sends `from: "host"`, `epoch` and `receivedAt` without `seq`, since gaps in a shared sequence would tell participants about traffic they cannot see.
 2. **Rejection correlation.** `error` carries `requestId` but `send` does not define one. Make it optional on `send`.
 3. **Forged metadata against additive fields.** The specification both rejects forged metadata and ignores unknown optional fields. The prototype refuses the relay-owned names `from`, `seq`, `epoch`, `receivedAt`, `estimatedSentAt` and `uncertaintyMs`, and ignores other extras. A new relay-owned field therefore needs a major version or a reserved prefix.
