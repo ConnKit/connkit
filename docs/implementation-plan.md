@@ -42,6 +42,8 @@ Keep dependency direction toward protocol and core. The SDK cannot import server
 
 **Gate** — A new developer can run a static buzzer from a clean checkout using documented commands. Target five minutes after prerequisites. The relay contains no quiz imports. Include explicit socket and memory limits before exposing LAN mode.
 
+**Status** — Changes 1–5 are implemented. Two real phones still have to join before the gate closes. Automated tests cover emulated phones only. M1 keeps grants in memory inside `packages/core`, so `packages/store-memory` starts in M3. Idempotency keys for room creation are deferred to M4: a lost create response leaves a room that expires after 30 s.
+
 ## M2 — Make live interaction dependable
 
 - Add heartbeat, grace periods, resume rotation, duplicate-socket fencing and cancellation on leave. Separate terminal and temporary failures. Test mobile sleep, tab restoration and repeated network changes.

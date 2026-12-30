@@ -24,7 +24,7 @@ All numerical defaults below are proposed test inputs. Public limits and reliabi
 
 ## 2. Developer contract
 
-Install `@connkit/sdk` for framework-independent clients and optionally `@connkit/react` for React bindings. The endpoint defaults to the managed service in a published SDK. Local examples use the origin serving the frontends.
+Install `@connkit/sdk` for framework-independent clients and optionally `@connkit/react` for React bindings. The endpoint defaults to the origin that served the page, which suits local use. It will default to the managed service once one exists.
 
 ```ts
 import { createClient } from "@connkit/sdk";
@@ -55,7 +55,7 @@ function onPress(round: number) {
 }
 ```
 
-Production examples must handle late schedules and unsynchronized clocks. The SDK exposes those states explicitly. The example UUID helper requires a secure browser context. Ship a LAN-compatible input ID helper using session-local counters and a connection nonce.
+Production examples must handle late schedules and unsynchronized clocks. The SDK exposes those states explicitly. The example UUID helper requires a secure browser context. `player.nextInputId()` is the LAN-compatible replacement and uses a connection nonce and a counter.
 
 | Surface | Semantics |
 | --- | --- |
@@ -111,6 +111,8 @@ Connect to the returned endpoint over WSS. Send hello within five seconds. Keep 
 {"v":1,"op":"send","event":"buzz","data":{"round":4,"id":"p7-8"}}
 {"v":1,"op":"message","from":"p7","event":"buzz","data":{"round":4,"id":"p7-8"},"epoch":2,"seq":91,"receivedAt":24005,"estimatedSentAt":23982,"uncertaintyMs":10}
 {"v":1,"op":"send","to":{"member":"p7"},"event":"accepted","data":{"id":"p7-8"}}
+{"v":1,"op":"message","from":"host","event":"accepted","data":{"id":"p7-8"},"epoch":2,"receivedAt":24011}
+{"v":1,"op":"presence","member":"p7","state":"online"}
 {"v":1,"op":"error","requestId":"r9","code":"STALE_HOST","retryable":false}
 ```
 
@@ -120,6 +122,23 @@ Connect to the returned endpoint over WSS. Send hello within five seconds. Keep 
 - One room owner serializes accepted inputs and assigns sequence numbers per owner epoch. Standard rooms preserve receipt order on a healthy connection. No replay after reconnect. A queued frame may be lost. Use application action IDs and acknowledgments for important actions. Never automatically resend a buzz.
 - Bound each outgoing queue by bytes and age. Coalesce replaceable snapshots only. Disconnect a slow consumer at 512 KiB or 2 s backlog and require resync. Signal host congestion and pause admission before exhausting memory.
 - Retry temporary failures with jittered exponential delays from 250 ms to 8 s. Refresh endpoint on owner change. Stop on EXPIRED, KICKED, STALE_HOST, INVALID_CREDENTIAL or VERSION_UNSUPPORTED. Surface FULL, RATE_LIMITED and HOST_AWAY with retry hints. Never silently replace a failed host resume with participant access.
+
+### Rules fixed in M1
+
+These settle questions raised by [ADR 0001](decisions/0001-transport.md#resolve-before-freezing-v1). The [fixtures](../packages/protocol/fixtures) are normative where they cover a case.
+
+- The host member ID is `host`. A participant ID is never reused within a session.
+- Only messages to the host carry `seq`. A gap in a sequence visible to participants would reveal traffic they cannot see.
+- `requestId` is optional on `send` and required on `leave`, `kick` and `close`. Rejections echo it. Success is an `ack` for the operations that require it.
+- A client `send` containing `from`, `seq`, `epoch`, `receivedAt`, `estimatedSentAt` or `uncertaintyMs` is refused with FORBIDDEN. Other unknown fields are ignored. A future relay-owned field needs a new major version, or must be refused from the release that adds it.
+- Clients ignore unknown operations from the relay.
+- The event limit applies to the UTF-8 size of `data` as compact JSON. The incoming frame limit is 17 KiB. A larger frame closes the socket with code 1009 and gets no `error` frame, since the limit applies before parsing.
+- Malformed or binary frames get MALFORMED. The socket stays open if it has already said hello and closes otherwise.
+- For a deliberate disconnect the relay sends an `error` frame and closes with code 4000 and the error code as the reason. A requested `leave` or `close` ends with code 1000.
+- The [error registry](../packages/protocol/src/errors.ts) lists every code. A client treats an unknown one as a general failure and trusts its `retryable` flag.
+- `relayUrl` may be relative to the discovery endpoint. The client then derives ws or wss from the endpoint and refuses to go from https to ws. A relay may return `joinOrigin`, the origin participants should use when it differs from the host's.
+
+Until resume arrives in M2, a closed socket ends the membership. A lost host ends the room.
 
 ## 5. Time and fairness
 
