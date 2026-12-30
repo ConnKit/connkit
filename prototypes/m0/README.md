@@ -9,7 +9,7 @@ Requires Node 24 or later, pnpm and Python 3. The browser scenario also needs Li
 ```sh
 pnpm install
 pnpm browsers   # once, downloads headless Chromium
-pnpm m0         # everything below, about 90 seconds
+pnpm m0         # everything below, about a minute
 ```
 
 | Command | What it does | Output |
@@ -17,7 +17,7 @@ pnpm m0         # everything below, about 90 seconds
 | `pnpm check` | Type check, protocol and lifecycle tests, fixture check in Python | Terminal |
 | `pnpm scenario` | Three Chromium processes and a plain WebSocket client play three rounds. One phone loses its network. | `results/scenario.json`, `results/traces/` |
 | `pnpm faults` | Stale takeover, lost welcome, SDK defaults, credentials in URLs | `results/faults.json` |
-| `pnpm measure` | Bundles, install size, single-file relay, startup, memory, latency. Installs dependencies from npm. | `results/measurements.json` |
+| `pnpm measure` | Bundles, install size, single-file relay, startup, memory, latency. Installs dependencies from npm. `node src/tools/table.ts` prints the ADR table. | `results/measurements.json` |
 
 To play by hand, run `pnpm build`, then `node src/serve.ts --adapter ws --static dist/ws --host 0.0.0.0 --port 4000`. Open `/host.html` on the laptop and `/player.html` on the phones. Use `--adapter colyseus --static dist/colyseus` for the other relay. This exposes an unencrypted prototype to the network, so use a trusted one.
 

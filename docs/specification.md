@@ -91,7 +91,7 @@ Use relay-side heartbeats every 10 s with a 30 s liveness deadline. A healthy id
 
 ## 4. Transport and protocol v1
 
-Use TypeScript on Node.js with standard WebSockets and JSON text frames. Start with ws behind a small adapter. Use HTTP for discovery and ticket issuance. Browsers, mobile runtimes and future engines need only HTTP, WebSocket, JSON and a monotonic clock. Keep published fixtures independent of TypeScript. Evaluate Colyseus against the same fixtures before committing to a runtime.
+Use TypeScript on Node.js with standard WebSockets and JSON text frames. Start with ws behind a small adapter. Use HTTP for discovery and ticket issuance. Browsers, mobile runtimes and future engines need only HTTP, WebSocket, JSON and a monotonic clock. Keep published fixtures independent of TypeScript. Colyseus was evaluated against the same fixtures and not adopted. See [ADR 0001](decisions/0001-transport.md), which also lists protocol details to settle before v1 is frozen.
 
 | HTTP operation | Request | Success |
 | --- | --- | --- |
