@@ -35,11 +35,49 @@ test("both apps run at once with the same code and never meet", async (t) => {
   await second.reload();
   await status(second, "Your vote: Science");
   assert.ok(await second.getByRole("button", { name: "Music" }).isDisabled());
+  // Nor does a reload of the host, who is not needed for voting.
+  await voting.reload();
+  await status(voting, "2 votes");
   await third.getByRole("button", { name: "Science" }).tap();
   await status(voting, "3 votes");
   await voting.getByRole("button", { name: "Close voting" }).click();
   await status(first, "Music: 1, History: 0, Science: 2");
   assert.deepEqual([await buzzer.locator("#count").innerText(), await voting.locator("#count").innerText()], ["1", "3"]);
+  assert.deepEqual(errors, []);
+});
+
+test("written answers survive a reload of the host, who reads them page by page", async (t) => {
+  const { open, origin, errors } = await stage(t);
+  const host = await open(`${origin}/suggestions/`);
+  await status(host, "Ask the first question");
+  const code = await host.locator("#code").innerText();
+  const phones = await Promise.all(["Pixel 7", "iPhone 15"].map(async (device) => {
+    const page = await open(`${origin}/suggestions/join/?code=${code}`, device);
+    await page.getByRole("button", { name: "Join" }).tap();
+    await status(page, "Wait for the question");
+    return page;
+  }));
+  await host.getByRole("button", { name: "Ask" }).click();
+  const say = async (page: Page, text: string, expected: string) => {
+    await page.getByLabel("Your answer").fill(text);
+    await page.getByRole("button", { name: "Send" }).tap();
+    await status(page, expected);
+  };
+  await say(phones[0]!, "<img src=x onerror=alert(1)>", "Received: 1. You can send 4 more.");
+  await say(phones[1]!, "Chess", "Received: 1.");
+  await status(host, "2 so far");
+  assert.equal(await host.locator("#answers img").count(), 0); // Shown as text, not markup.
+
+  await host.reload();
+  await status(host, "2 so far");
+  for (let i = 2; i <= 5; i++) await say(phones[0]!, `Idea ${i}`, `Received: ${i}.`);
+  await status(phones[0]!, "Thank you!");
+  assert.ok(await phones[0]!.locator("#answer").isHidden());
+  await host.getByRole("button", { name: "Stop collecting" }).click();
+  await status(host, "Closed. 6 so far");
+  await status(phones[1]!, "Wait for the question");
+  await host.locator("#answers li", { hasText: "Chess" }).getByRole("button", { name: "Show" }).click();
+  await Promise.all(phones.map((page) => page.locator("#shown", { hasText: "Chess" }).waitFor()));
   assert.deepEqual(errors, []);
 });
 

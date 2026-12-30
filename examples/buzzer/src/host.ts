@@ -194,6 +194,8 @@ async function main(): Promise<void> {
   room.clock.onChange((clock) => {
     if (clock.epoch !== epoch) apply({ type: "void", reason: "The relay restarted its clock" });
   });
+  // A round in progress cannot be continued fairly, so nothing is saved, and a reloaded page starts over on purpose.
+  if (room.status === "restoring") await room.ready({ restart: true });
 
   const end = (message: string) => {
     clearInterval(polling);

@@ -1,0 +1,36 @@
+:root { color-scheme: light dark; --accent: #14663a; --on-accent: #fff; font: 18px/1.4 system-ui, sans-serif; }
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100dvh; display: grid; place-items: center; padding: 1.5rem; }
+button, input { font: inherit; border-radius: .5rem; }
+button { border: 0; padding: .8rem 1.4rem; background: var(--accent); color: var(--on-accent); font-weight: 600; cursor: pointer; }
+button:disabled { opacity: .4; cursor: default; }
+:is(button, input, summary):focus-visible { outline: 3px solid Highlight; outline-offset: 2px; }
+form { display: grid; gap: 1rem; }
+label { display: grid; gap: .3rem; }
+input { padding: .7rem; border: 1px solid; width: 100%; text-transform: none; }
+input[name="code"], input[name="credential"] { text-transform: uppercase; letter-spacing: .1em; }
+h1 { font-size: 1.8rem; }
+h2 { font-size: 1.2rem; margin: 1rem 0 0; }
+.actions { display: flex; flex-wrap: wrap; gap: .8rem; margin: 1rem 0; }
+.quiet { background: none; color: inherit; border: 1px solid; }
+[role="alert"] { border-left: 4px solid #c8102e; padding-left: .8rem; }
+#players { display: flex; flex-wrap: wrap; gap: .5rem; padding: 0; list-style: none; }
+#players li { display: flex; align-items: center; gap: .6rem; border: 1px solid; border-radius: 2rem; padding: .3rem 1rem; overflow-wrap: anywhere; }
+#players li.away { opacity: .5; }
+#players li[aria-current="true"] { border-width: 2px; font-weight: 600; }
+#players button { padding: 0 .6rem; }
+#last { overflow-wrap: anywhere; }
+
+.host main { display: grid; grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr)); gap: 3rem; width: min(70rem, 100%); }
+#link { overflow-wrap: anywhere; font-weight: 600; }
+#code { margin: 0; font: 700 clamp(3rem, 9vw, 6rem)/1.1 ui-monospace, monospace; letter-spacing: .08em; }
+#qr { max-width: 20rem; margin-top: 1rem; }
+#qr svg { display: block; width: 100%; height: auto; }
+.host #status { font-size: 1.8rem; font-weight: 700; margin-top: 0; }
+#credential { font: 700 1.4rem ui-monospace, monospace; user-select: all; }
+details { margin: 1.5rem 0; }
+
+.player main { width: min(24rem, 100%); }
+.player #status { min-height: 2em; font-size: 1.3rem; text-align: center; }
+#hand { display: grid; grid-template-columns: repeat(auto-fill, minmax(4.5rem, 1fr)); gap: .6rem; }
+#hand button { aspect-ratio: 5/7; padding: 0; font-size: 1.8rem; touch-action: manipulation; }

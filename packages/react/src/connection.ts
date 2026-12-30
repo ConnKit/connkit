@@ -34,6 +34,7 @@ export class Connection<R extends AnyRoom> {
     try {
       const room = await enter();
       if (!room) return this.#set({ phase: "idle" });
+      if (room.stats.state === "closed") return this.#set({ phase: "ended" }); // While `enter` was still busy with it.
       room.onClose((error) => this.#set({ phase: "ended", error }));
       this.#set({ phase: "open", room });
     } catch (error) {

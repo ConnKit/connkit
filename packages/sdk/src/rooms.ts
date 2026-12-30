@@ -96,8 +96,8 @@ abstract class Room {
         this.changed();
       },
       close: (error) => {
-        this.system.emit("close", error);
         this.changed();
+        this.system.emit("close", error);
         this.dispose();
       },
     });

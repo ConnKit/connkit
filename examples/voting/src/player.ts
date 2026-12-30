@@ -1,4 +1,4 @@
-import type { Participant } from "@connkit/sdk";
+import type { Participant, Question } from "@connkit/sdk";
 import { app, byId, describe, type Voting } from "./app.ts";
 
 const form = byId<HTMLFormElement>("form");
@@ -27,47 +27,60 @@ form.onsubmit = (event) => {
 void enter(() => app.resume(link));
 
 function play(player: Participant<Voting>): void {
-  let ballot: Voting["output"]["ballot"] | undefined;
+  let question: Question | undefined;
+  /** Voting is over and the host has not published the result yet, so what it published last is about another question. */
+  let counting = false;
 
-  const show = (message: string) => {
-    byId("asked").textContent = ballot?.title ?? "";
-    byId("question").hidden = !ballot;
-    byId("choices").replaceChildren(...(ballot?.choices ?? []).map((choice, index) => {
+  const show = () => {
+    const [vote] = question?.submitted ?? [];
+    byId("asked").textContent = question ? String(question.prompt) : "";
+    byId("question").hidden = !question;
+    byId("choices").replaceChildren(...(question?.choices ?? []).map((choice) => {
       const button = document.createElement("button");
       button.textContent = choice;
-      button.disabled = ballot!.vote !== null;
-      button.setAttribute("aria-pressed", String(ballot!.vote === index));
-      button.onclick = () => {
-        if (player.send("vote", { ballot: ballot!.id, choice: index }) !== "SENT") return void (status.textContent = "Not sent. Try again.");
-        status.textContent = "Sending…"; // The host answers with the vote it counted.
-        for (const other of byId("choices").querySelectorAll("button")) other.disabled = true;
-      };
+      button.disabled = vote !== undefined;
+      button.setAttribute("aria-pressed", String(vote?.choice === choice));
+      button.onclick = () => void submit(question!, choice);
       return button;
     }));
-    status.textContent = message;
+    const { state } = player;
+    status.textContent = vote ? `Your vote: ${vote.choice}` : question ? "Choose one"
+      : counting ? "Voting is closed. Wait for the result" : state ? `${state.title} ${state.results.map(([choice, votes]) => `${choice}: ${votes}`).join(", ")}` : "Wait for the question";
+  };
+  const submit = async (to: Question, choice: string) => {
+    for (const button of byId("choices").querySelectorAll("button")) button.disabled = true;
+    status.textContent = player.connected ? "Sending…" : "Reconnecting. Your vote will be sent.";
+    try {
+      await to.submit(choice); // Counted now, whatever happens to this phone or to the host.
+      if (to === question) show();
+    } catch (error) {
+      if (to !== question) return; // It closed first, which the page already shows.
+      show();
+      status.textContent = describe(error);
+    }
   };
 
   form.hidden = true;
-  show(player.hostOnline ? "Wait for the question" : "Waiting for the host…");
-  player.on("ballot", (next) => {
-    ballot = next;
-    show(next.vote === null ? "Choose one" : `Your vote: ${next.choices[next.vote]}`);
+  show();
+  player.onCollection((next) => {
+    question = next;
+    counting = false;
+    show();
   });
-  player.on("result", ({ ballot: id, counts }) => {
-    if (ballot?.id !== id) return show("Wait for the question");
-    const { choices } = ballot;
-    ballot = undefined;
-    show(choices.map((choice, index) => `${choice}: ${counts[index]}`).join(", "));
+  player.onCollectionEnd((ended) => {
+    if (ended !== question) return;
+    question = undefined;
+    counting = true;
+    show();
   });
-  // The host sends the current question again, with the vote it knows of, so forget what this page believed.
-  const restart = (message: string) => {
-    ballot = undefined;
-    show(message);
-  };
-  player.onConnection((state) => restart(state === "online" ? "Connected again" : "Reconnecting…"));
-  player.onHostChange((online) => restart(online ? "Wait for the question" : "Waiting for the host…"));
+  player.onState(() => {
+    counting = false;
+    show();
+  });
   player.onClose((error) => {
-    restart(describe(error));
+    question = undefined;
+    show();
+    status.textContent = describe(error);
     form.hidden = false;
   });
 }
