@@ -81,17 +81,23 @@ abstract class Room {
 
   protected begin(receive: Handlers["frame"], hooks: { begin?: () => void; online?: () => void } = {}): void {
     this.session.start({
-      begin: () => hooks.begin?.(),
+      begin: () => {
+        hooks.begin?.();
+        this.changed();
+      },
       frame: (frame) => {
         if (frame.op === "error") this.system.emit("error", this.session.error(frame.code, { retryable: frame.retryable }));
         else receive(frame);
+        if (frame.op !== "message") this.changed();
       },
       state: (state) => {
         this.system.emit("connection", state);
         if (state === "online") hooks.online?.();
+        this.changed();
       },
       close: (error) => {
         this.system.emit("close", error);
+        this.changed();
         this.dispose();
       },
     });
@@ -132,6 +138,17 @@ abstract class Room {
   /** A message was refused by the relay or failed validation. The connection stays usable. */
   onError(listener: (error: ConnKitError) => void): Unsubscribe {
     return this.system.on("error", listener);
+  }
+
+  /**
+   * Something that this object shows may be different now: players, groups, state, questions, the connection. For user
+   * interface libraries that read everything again. Application events do not count.
+   */
+  onChange(listener: () => void): Unsubscribe {
+    return this.system.on("change", listener);
+  }
+  protected changed(): void {
+    this.system.emit("change");
   }
 
   protected dispose(): void {
@@ -330,6 +347,7 @@ export class HostRoom<A extends AppEvents = AppEvents> extends Room {
     await this.session.insist({ op: "group", action, group, member: id });
     const others = (this.#groups.get(id) ?? []).filter((name) => name !== group);
     if (this.#links.has(id)) this.#groups.set(id, action === "add" ? [...others, group] : others);
+    this.changed();
   }
   /** Everyone whom the relay has in this group when the message arrives there. */
   group(name: string): { send(...args: SendArgs<A["output"]>): SendResult } {
@@ -389,6 +407,7 @@ export class HostRoom<A extends AppEvents = AppEvents> extends Room {
   async setState(data: Plain<StateOf<A>>): Promise<{ revision: number }> {
     const revision = await this.#write("state", data, LIMITS.stateBytes);
     this.#state = data as StateOf<A>;
+    this.changed();
     return { revision };
   }
 
@@ -419,7 +438,13 @@ export class HostRoom<A extends AppEvents = AppEvents> extends Room {
   async ready({ restart = false }: { restart?: boolean } = {}): Promise<void> {
     if (!this.#restored && !restart) throw this.session.error("NOT_RESTORED");
     await this.session.insist({ op: "ready" });
-    this.#restored = this.#ready = true;
+    this.#restored = true;
+    this.#setReady(true);
+  }
+
+  #setReady(ready: boolean): void {
+    this.#ready = ready;
+    this.changed();
   }
 
   /**
@@ -440,13 +465,13 @@ export class HostRoom<A extends AppEvents = AppEvents> extends Room {
    */
   async transfer(save?: () => unknown): Promise<string> {
     const before = this.#ready;
-    this.#ready = false;
+    this.#setReady(false);
     try {
       const credential = (await this.session.request({ op: "transfer" })) as Credential;
       await save?.();
       return legible(credential);
     } catch (error) {
-      this.#ready = before;
+      this.#setReady(before);
       if (before && this.connected) await this.session.request({ op: "ready" }).catch(() => {}); // Otherwise reconnecting does it.
       throw error;
     }
@@ -558,7 +583,7 @@ export class Participant<A extends AppEvents = AppEvents> extends Room {
   #open(offer: OpenCollection): Question {
     const known = this.#questions.get(offer.id);
     if (known) Question.update(known, offer);
-    const question = known ?? new Question(this.session, offer, () => this.nextInputId());
+    const question = known ?? new Question(this.session, offer, () => this.nextInputId(), () => this.changed());
     this.#questions.set(offer.id, question);
     return question;
   }

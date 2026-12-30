@@ -159,13 +159,15 @@ export class Question {
   readonly id: string;
   readonly #session: Session;
   readonly #nextId: () => string;
+  readonly #changed: () => void;
   #offer: OpenCollection;
   #open = true;
 
-  constructor(session: Session, offer: OpenCollection, nextId: () => string) {
+  constructor(session: Session, offer: OpenCollection, nextId: () => string, changed: () => void) {
     this.id = offer.id;
     this.#session = session;
     this.#nextId = nextId;
+    this.#changed = changed;
     this.#offer = offer;
   }
 
@@ -202,6 +204,7 @@ export class Question {
   async submit(data: Json): Promise<Receipt> {
     const { receipt } = (await this.#session.insist({ op: "collection.submit", collection: this.id, submission: this.#nextId(), data })) as Submitted;
     if (!this.submitted.some(({ id }) => id === receipt.id)) this.#offer = { ...this.#offer, submitted: [...this.submitted, receipt] };
+    this.#changed();
     return receipt;
   }
 
