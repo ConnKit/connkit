@@ -1,6 +1,8 @@
 # ConnKit audience collections
 
-Proposed extension to the [room protocol](specification.md) · [Delivery milestones](implementation-plan.md)
+Extension to the [room protocol](specification.md) · [Delivery milestones](implementation-plan.md)
+
+Polls and payload collections work since M3, in memory and SQLite. Collection-only mode, summary presence and everything under [Scale experiment](#scale-experiment) are M7.
 
 A **collection** is a room-scoped request for responses. A **poll** is a convenience wrapper for a choice collection. This keeps the common case short while supporting text, predictions, questions and structured inputs. Use ordinary messages for immediate two-way interaction and timed buzzer arbitration.
 
@@ -32,7 +34,7 @@ player.onCollection(collection => {
   if (collection.kind !== "choice") return;
   renderChoices(collection.prompt, collection.choices, async choice => {
     const receipt = await collection.submit(choice);
-    showAccepted(receipt.id);
+    showAccepted(receipt.choice);
   });
 });
 ```
@@ -41,7 +43,7 @@ For a suggestion box the host requests a bounded page only when ready. A cursor 
 
 ```ts
 const box = await room.createCollection({
-  kind: "payload", target: "all", prompt: { title: "Ask a question" },
+  target: "all", prompt: { title: "Ask a question" },
   durationMs: 120_000, maxBytes: 1024, maxPerMember: 3,
 });
 const page = await box.read({ after: savedCursor, limit: 50 });
@@ -76,6 +78,16 @@ Use authenticated control operations collection.create, list, get, submit, resul
 5. Use host-selected refresh, with at most one in-flight read per collection in the SDK. Support ifRevision for unchanged totals. A slow host does not block admissions until declared storage quotas are reached.
 
 Proposed limits for load tests are eight simultaneous collections per room, 64 choices, 2 KiB per payload, 100 records or 64 KiB per page, and 16 MiB stored response data per room. Apply the smaller byte limit first, including envelope overhead on the wire. Collection pages use a separate frame limit from ordinary 16 KiB events. Reserve receipt capacity and enforce byte, per-member and tenant limits before accepting a response. Return FULL or RATE_LIMITED explicitly. Meter submissions, stored bytes and result egress.
+
+### Rules fixed in M3
+
+- `collection.get` returns the results too, so there is no `results` operation. With `ifRevision` an unchanged collection comes back as null.
+- Creation is repeated safely with a `key` that the client chooses. A submission ID is unique per member. The ID a host reads is `member/submission`.
+- Participants learn when a collection opens, closes or is no longer meant for them. They never see the target, revision or totals.
+- The deadline runs in wall-clock time, so it holds across a restart of the relay.
+- Reading does not notify anyone. The host is told when a collection closes by its deadline, not of each answer.
+- Limits: 8 open and 1,000 in the life of a room, 64 choices, 2 KiB per answer, 100 answers per member, 100 answers or 64 KiB per page, and 16 MiB of answers per room with 128 bytes counted on top of each. Beyond that FULL. A collection lasts up to 24 h. Closed ones are deleted after 30 min and then give EXPIRED.
+- Each admission is one commit. Batching is left to M7, when acknowledgment latency under load is measured.
 
 ## Storage decision
 

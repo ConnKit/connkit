@@ -11,10 +11,10 @@ Leave LGS operational. Build the platform in a new workspace when implementation
 | packages/protocol | Versioned envelopes, runtime validators, JSON fixtures, error registry |
 | packages/core | Room state machine, authority checks, quotas, ordered dispatch, injected clock and storage ports |
 | packages/sdk | Typed host and participant APIs, discovery, reconnect and clock |
-| packages/react | Provider, roster and event hooks |
-| packages/store-memory, packages/store-sqlite | Local persistence implementations |
+| packages/react | Connection, room view and subscription hooks |
+| packages/store-sqlite | Persistence for the local relay. The memory store is part of `packages/core`, whose tests need one. |
 | apps/local | Open-source CLI, static assets, discovery and single relay |
-| examples/buzzer, voting, cards | Independent static apps with no server modules |
+| examples/buzzer, voting, cards, suggestions | Independent static apps with no server modules |
 | hosted/api, relay, dashboard, usage | Managed allocation, relay runtime, operator tools and accounting |
 | tests/conformance, faults, load | Cross-runtime fixtures, failure injection and reproducible traffic |
 
@@ -42,7 +42,7 @@ Keep dependency direction toward protocol and core. The SDK cannot import server
 
 **Gate** — A new developer can run a static buzzer from a clean checkout using documented commands. Target five minutes after prerequisites. The relay contains no quiz imports. Include explicit socket and memory limits before exposing LAN mode.
 
-**Status** — Changes 1–5 are implemented. Two real phones still have to join before the gate closes. Automated tests cover emulated phones only. M1 keeps grants in memory inside `packages/core`, so `packages/store-memory` starts in M3. Idempotency keys for room creation are deferred to M4: a lost create response leaves a room that expires after 30 s.
+**Status** — Changes 1–5 are implemented. Two real phones still have to join before the gate closes. Automated tests cover emulated phones only. M1 keeps grants in memory inside `packages/core`, until the store port arrives in M3. Idempotency keys for room creation are deferred to M4: a lost create response leaves a room that expires after 30 s.
 
 ## M2 — Make live interaction dependable
 
@@ -66,6 +66,8 @@ Keep dependency direction toward protocol and core. The SDK cannot import server
 5. Prototype collections in memory and SQLite. Convert the M2 voting example to choice totals and add a free-text example using cursor pages. Test targeting, duplicate retries, close races and adoption against the [collection contract](audience.md). Capture host traffic with both input paths.
 
 **Gate** — Disconnect host A mid-round, restore host B from the last committed checkpoint, keep phones connected, reject A on return and finish the event. Repeat after a server restart with reconnection. Demonstrate clear failure for an incompatible checkpoint.
+
+**Status** — Implemented. The gate passes in simulation and in desktop Chromium, as [recorded](results/m3.md). A takeover with a second real laptop and real phones is still open.
 
 ## M4 — Managed private beta
 

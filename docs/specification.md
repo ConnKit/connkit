@@ -66,6 +66,8 @@ Production examples must handle late schedules and unsynchronized clocks. The SD
 | participant.send, leave, onHostChange | Inputs route only to the current active host. Explicit leave releases membership. |
 | clock.now(), clock.at(), connection.stats | Shared by both roles. Expose synchronization health, clock epoch and cancellation. |
 | checkpoint, getCheckpoint, setState, ready | Host-only writes and recovery. Participants can read only the public snapshot. |
+| recoveryCode, transfer | Host only. Codes with which another device can adopt the room. |
+| createPoll, createCollection, collections | Host only. Participants answer through `onCollection`. See [audience collections](audience.md). |
 
 Listeners return unsubscribe functions. Closing disposes timers and callbacks. Ordinary sends return local enqueue status and can fail immediately with DISCONNECTED, PAUSED or BACKPRESSURE. They never imply remote execution. Durable operations return promises resolved by explicit acknowledgments. The React adapter subscribes to one SDK instance, survives effect remounts and never creates rooms during render.
 
@@ -98,10 +100,9 @@ Use TypeScript on Node.js with standard WebSockets and JSON text frames. Start w
 | POST /v1/apps/{app}/rooms | options, idempotency key, optional authorization | sessionId, code, relay URL, creator ticket |
 | POST /v1/apps/{app}/joins | code, optional admission proof | sessionId, relay URL, participant ticket |
 | POST /v1/sessions/{id}/resume | resume credential | current URL and replacement ticket |
-| POST /v1/apps/{app}/adoptions | code, recovery proof, expected session and generation | single-use claim ticket. Recheck authority at claim. |
-| POST /v1/sessions/{id}/transfers | current host proof, intended recipient | expiring single-use transfer grant |
+| POST /v1/apps/{app}/adoptions | code, recovery or transfer code, claim secret | single-use claim ticket. Recheck authority at claim. |
 
-An authorized recovery lookup supplies expected session and generation before confirmation. Scope idempotency keys to a caller and operation. A retry returns the same allocation with a fresh ticket only after validating the original caller. Never return credentials from a public code lookup.
+A host asks for a transfer code over its socket. Scope idempotency keys to a caller and operation. A retry returns the same allocation with a fresh ticket only after validating the original caller. Never return credentials from a public code lookup.
 
 Connect to the returned endpoint over WSS. Send hello within five seconds. Keep credentials out of query strings. Bind one socket to one session. Example frames, abbreviated IDs shown.
 
@@ -149,13 +150,12 @@ These settle questions raised by [ADR 0001](decisions/0001-transport.md#resolve-
 - A member has one unused ticket at a time. Tickets from a secret that has been replaced are refused. A refused ticket is temporary for a client. Only a refused secret is final.
 - A second socket for a member replaces the first at once, even if that one still looks alive. The old one gets REPLACED, which is terminal, so two tabs cannot take a seat from each other in turns.
 - Leaving, being kicked and the end of the room revoke secrets and tickets and cancel timers. A client that wants to leave while disconnected resumes briefly to say so.
-- A returning host goes straight to `active`. `restoring` and `ready` arrive with checkpoints in M3.
 
 **Presence and suspension**
 
-- `presence` states are `online`, `disconnected` and `departed`. `online` can repeat without `disconnected` in between. The member then has a new socket and may have missed messages. The host's `roster` lists `{member, state}`.
+- `presence` states are `online`, `disconnected` and `departed`. `online` can repeat without `disconnected` in between. The member then has a new socket and may have missed messages. The host's `roster` lists `{member, state}`, and since M3 `groups`.
 - `hostStatus` tells participants `active` or `suspended`, and `active` can repeat for the same reason. While suspended, inputs and joins get HOST_AWAY. A message to a disconnected member gets MEMBER_AWAY.
-- Grace periods do not run out while the host is away. They start again, in full, when it returns. Replacing a host that was still connected changes nothing for them.
+- Grace periods do not run out while the host is away. They start again, in full, when a host is ready. Replacing a host that was still connected changes nothing for them.
 - A participant's `leave` and a host's `close` are exempt from the rate limit.
 - The relay drops a socket that has been silent for 30 s. It sends WebSocket pings, which every client library answers by itself. The SDK pings every 2 s and treats 4 s without any frame as a lost connection.
 
@@ -166,6 +166,51 @@ These settle questions raised by [ADR 0001](decisions/0001-transport.md#resolve-
 - Inputs to the host always carry `estimatedSentAt` and `uncertaintyMs`, which are null until the relay has three round trips from the sender's current socket. A host reads all baselines with `timing`.
 - `mark` is answered by `marked` once the relay's clock is past `deadline`. Inputs are stamped when they are dispatched, so every input after `marked` has `receivedAt` above `deadline`. Inputs before it may as well, so a host still compares the times. A deadline may be at most 60 s ahead, with 16 waiting. Markers end with the host's socket. Another clock epoch gives STALE_CLOCK.
 - An input that waited in a stalled connection counts from when the relay read it, not from when it was pressed.
+
+### Rules fixed in M3
+
+[`adoption.json`](../packages/protocol/fixtures/adoption.json) and [`collections.json`](../packages/protocol/fixtures/collections.json) are normative where they cover a case. [Results and limitations](results/m3.md) are recorded separately, and rules for collections [with their contract](audience.md#rules-fixed-in-m3).
+
+**Status**
+
+- Only a new room is `active` at once. A host that returns, replaces its own socket or adopts is `restoring` until it sends `ready`. The SDK does that by itself after a reconnect if the page was ready before, since the page still has its memory.
+- Participants only ever see `active` and `suspended`. `active` can repeat.
+- After 2 min in `restoring` the room is `suspended`, even if its host is still connected. That host may still become ready. Until then another device may adopt.
+- The recovery deadline is set when a room stops being active, 15 min ahead. Failed adoptions and restarts do not move it. A room that was active when the relay died gets a full one.
+
+**Checkpoints and public state**
+
+- A host sends `checkpoint` or `state` with the revision it replaces, 0 for the first, and its application's `schema` number. A different stored revision gives CONFLICT and changes nothing. The relay adds generation and time.
+- `ack` follows the commit. `welcome.durability` tells the host what that is worth:
+
+| `durability` | An acknowledged write survives |
+| --- | --- |
+| `memory` | Loss of the host device. Not the end of the relay process. |
+| `disk` | That too, and a crash of the machine as far as its drive keeps what it reported as flushed. SQLite runs in WAL mode with `synchronous=FULL`. |
+
+- Nothing is acknowledged if the commit fails. The host gets NOT_SAVED, and the relay keeps what it had.
+- A host's `welcome` names the stored revision. It asks for the data with `load`. Participants get `state` with their welcome and after each change. No frame to a participant mentions a checkpoint.
+- A checkpoint may have 256 KiB, public state 32 KiB. Frames of that size are accepted only on the endpoint in a host's `relayUrl`, which refuses participants.
+- The SDK compares `schema` with that of the page. Unless the page brings a `read` function that accepts the old data, `getCheckpoint` rejects with INCOMPATIBLE. `ready` then rejects with NOT_RESTORED unless the page explicitly restarts.
+
+**Adoption**
+
+- The proof is a *recovery code*, which a host opts into and can replace or revoke, or a *transfer code*. Both have 16 letters and digits, about 77 bits. Case, spaces and dashes do not matter.
+- A recovery code works while the room is suspended and gets HOST_ACTIVE otherwise, which is worth retrying. It stays valid across adoptions.
+- `transfer` pauses the room before it returns a code. The host can still write a final checkpoint. The code works once within 5 min. `ready` cancels it, and so does a restart of the relay.
+- The claimant invents a secret of at least 32 characters, `claim`. The same claim gets another ticket after a lost answer, even if it has already won. The ticket is bound to the generation it was issued in, and proof, generation and status are checked again when it is used. Of several claimants the first to say hello wins, and the rest get STALE_HOST.
+- Winning raises the generation, and the former host's socket and secrets get STALE_HOST from then on, also after a restart. It is terminal. The SDK reports it once instead of creating a new room.
+- Every start of a relay raises the epoch of its rooms, resets `seq` and begins a new clock epoch. The store refuses writes with an old epoch or generation, so an overtaken process or host cannot write even if it still runs.
+
+**Groups**
+
+- `group` adds or removes one member. After its `ack` nothing sent to the group reaches a removed member. Membership survives reconnects, takeovers and restarts and ends with the membership of the room. A member may be in 16 groups.
+- A message to an empty group is no error.
+
+**Restart**
+
+- With a disk store an orderly stop closes sockets with code 1012 and keeps the rooms. With memory it ends them.
+- The store has SHA-256 digests of resume secrets and codes, not the secrets. Snapshots, answers and group names are stored as they are, and the file is readable only by its owner. Everything about a room is deleted when it ends.
 
 ## 5. Time and fairness
 
@@ -221,7 +266,7 @@ Choose the least-loaded eligible node in a region near the venue or host. Alloca
 
 Use one transactional authority for ownership and generation, initially PostgreSQL. Renew a proposed 15 s lease every 5 s. A node must stop forwarding before its conservative local deadline if renewal fails, including after process suspension. Check expiry on dispatch. A replacement waits for authoritative expiry, then increments the epoch transactionally. Bound clock drift and renewal delay in testing. If safety cannot be established, pause. Route adoption through the current owner or wait for fencing. No concurrent owners may accept gameplay.
 
-On owner loss, rediscover, reconnect and rebuild membership from credentials and durable records. Reset clock epoch. Host republishes groups and snapshots before ready. Do not replay pending inputs. During rolling deploys stop new allocations, drain existing rooms and force a controlled resync only at a declared deadline. API loss may block new joins. Database loss eventually pauses rooms when leases expire.
+On owner loss, rediscover, reconnect and rebuild membership from credentials and durable records. Reset clock epoch. Groups come from the store. The host republishes snapshots before ready. Do not replay pending inputs. During rolling deploys stop new allocations, drain existing rooms and force a controlled resync only at a declared deadline. API loss may block new joins. Database loss eventually pauses rooms when leases expire.
 
 ### Audience profile
 

@@ -7,7 +7,7 @@ What still has to be tried on physical phones and laptops. Automated tests cover
 ## Setup
 
 1. Connect a laptop and at least two phones to the same Wi-Fi. Use one iPhone with Safari and one Android phone with Chrome if possible.
-2. Run `pnpm install`, then `pnpm buzzer --lan --stats`. For voting, stop that and run `pnpm voting --lan --stats`.
+2. Run `pnpm install`, then `pnpm buzzer --lan --stats`. For another example, stop that and run `pnpm cards`, `pnpm voting` or `pnpm suggestions` with the same options.
 3. Open the printed host page on the laptop. If phones cannot connect, see the [README](../README.md#try-the-buzzer).
 
 ## Joining (M1)
@@ -48,11 +48,44 @@ Do each on iOS and on Android. "Same player" means that the host's player count 
 | [ ] | T2 | Repeat T1 with one iPhone and one Android phone, and with one phone far from the access point | As T1. Also note the round trip the host page shows. |
 | [ ] | T3 | Play 10 rounds with "Allow for each phone's network delay" on, then choose "Save rounds" | Results look plausible to the players. Keep the file with the log entry. |
 
+## A second host (M3)
+
+Use a second laptop, or a tablet, on the same network. Run `pnpm cards --lan --data cards.db` on the **relay laptop**. Open the host page on both devices at the printed network address, not `localhost`. H1 to H5 need three devices besides the phones if the first host should not also run the relay.
+
+| Done | ID | Do | Expect |
+| --- | --- | --- | --- |
+| [ ] | H1 | Host on laptop A, join with two phones, get a recovery code and deal. Let one phone play. Turn A's Wi-Fi off. After 30 s take over on laptop B. | Phones say that the game is paused, then go on without a reload. The played card still counts. Note how long the pause was. |
+| [ ] | H2 | Continue H1: finish the game on B, then turn A's Wi-Fi on | A says that another device runs the game. B is not disturbed. |
+| [ ] | H3 | As H1, but close A's lid instead, and open it after the takeover | As H2 |
+| [ ] | H4 | Choose "Move to another device" on A and enter the code on B | The game continues on B with every hand unchanged |
+| [ ] | H5 | Stop the relay with Ctrl+C in the middle of a trick, wait 20 s, start it with the same command | Phones and host return by themselves. Same players, cards and score. |
+| [ ] | H6 | As H5, with the relay laptop restarted by holding its power button | As H5. This is the only test of what the drive keeps after a power loss. |
+| [ ] | H7 | Lock one phone while hosts change, unlock it a minute later | It shows its own hand |
+| [ ] | H8 | Read a recovery code from one screen and type it on a tablet or phone keyboard | Accepted at the first attempt, whatever the keyboard does with case and spaces |
+
+## Votes and suggestions (M3)
+
+| Done | ID | Do | Expect |
+| --- | --- | --- | --- |
+| [ ] | V1 | `pnpm voting --lan`: turn a phone's Wi-Fi off, vote, turn it on | "Your vote will be sent", then the vote counts once |
+| [ ] | V2 | Reload the host page while people vote | Votes stay and nobody has to vote again |
+| [ ] | V3 | `pnpm suggestions --lan`: send text with emoji and line breaks from iOS and Android | The host shows it as typed |
+
+## Encryption (M3)
+
+Follow the [certificate steps](local-deployment.md#encrypt-the-connection).
+
+| iOS | Android | ID | Do | Expect |
+| --- | --- | --- | --- | --- |
+| [ ] | [ ] | E1 | Join over HTTPS with a certificate for a real domain | No warning, and the game works |
+| [ ] | [ ] | E2 | Join over HTTPS with a mkcert certificate after installing its root on the phone | As E1 |
+| [ ] | [ ] | E3 | As E2 without installing the root | Note what the browser says, and whether the game works after continuing |
+
 ## Browsers and venue
 
 | Done | ID | Do | Expect |
 | --- | --- | --- | --- |
-| [ ] | B1 | Host from Safari and from Firefox on a laptop, one round each | Works as in Chrome |
+| [ ] | B1 | Host from Safari and from Firefox on a laptop, one round each | Works as in Chrome. Also take over a cards game from each. |
 | [ ] | B2 | Join from Firefox on Android | Works as in Chrome |
 | [ ] | B3 | Vote from two phones, change nothing, lock one and return | Totals are right, and the phone still shows its vote |
 | [ ] | B4 | Join with as many phones as you can gather, on the venue's own Wi-Fi, for 30 min | No unexpected disconnects. Keep the `--stats` output. |
