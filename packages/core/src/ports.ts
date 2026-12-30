@@ -30,3 +30,14 @@ export interface Connection {
   /** Drops the socket at once. The other side has stopped answering. */
   abort(): void;
 }
+
+/** Hears what a room uses, for metering. Called while the relay works, so it must return quickly and not call back. */
+export interface Usage {
+  /** One socket that has said hello, and its end. */
+  connected(app: string): void;
+  disconnected(app: string): void;
+  /** A message or an answer that the relay took on. */
+  accepted(app: string): void;
+  /** UTF-8 bytes of a frame, once per recipient. */
+  delivered(app: string, bytes: number): void;
+}

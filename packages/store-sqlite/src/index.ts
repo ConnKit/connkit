@@ -121,6 +121,11 @@ export class SqliteStore implements Store {
     return this.#all("SELECT * FROM response WHERE session = ? AND collection = ? AND seq > ? AND seq <= ? ORDER BY seq LIMIT ?", session, collection, after, until, limit).map(responseOf);
   }
 
+  /** Every call returns after its commit. */
+  settled(_session: string, then: () => void): void {
+    then();
+  }
+
   close(): void {
     this.#db.close();
   }

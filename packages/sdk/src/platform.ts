@@ -10,7 +10,7 @@ export interface Platform {
   after(ms: number, fn: () => void): () => void;
   /** From 0 up to 1. */
   random(): number;
-  post(url: URL, body: string, timeoutMs: number): Promise<{ ok: boolean; text: string }>;
+  post(url: URL, body: string, timeoutMs: number, authorization?: string): Promise<{ ok: boolean; text: string }>;
   socket(url: string): WebSocket;
   /** Calls back when the page returns to the foreground, or when only the network may have changed. */
   onWake(listener: (reason: "foreground" | "network") => void): () => void;
@@ -25,9 +25,9 @@ export const browser: Platform = {
     return () => clearTimeout(timer);
   },
   random: () => Math.random(),
-  async post(url, body, timeoutMs) {
+  async post(url, body, timeoutMs, authorization) {
     const response = await fetch(url, {
-      method: "POST", headers: { "content-type": "application/json" }, body, signal: AbortSignal.timeout(timeoutMs),
+      method: "POST", headers: { "content-type": "application/json", ...(authorization === undefined ? {} : { authorization }) }, body, signal: AbortSignal.timeout(timeoutMs),
     });
     return { ok: response.ok, text: await response.text() };
   },

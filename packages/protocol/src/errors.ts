@@ -16,6 +16,8 @@ export const ERRORS = {
   NOT_SAVED: { retryable: true, message: "The relay could not save this. Try again." },
   ALREADY_SUBMITTED: { retryable: false, message: "You have already answered." },
   COLLECTION_CLOSED: { retryable: false, message: "Answers are no longer accepted." },
+  CODE_TAKEN: { retryable: false, message: "Another room is using this code." },
+  LIMIT_REACHED: { retryable: false, message: "This application has used up its allowance." },
   STALE_CLOCK: { retryable: false, message: "The relay's clock was reset. Start again." },
   EXPIRED: { retryable: false, message: "This room has expired." },
   CLOSED: { retryable: false, message: "This room has ended." },

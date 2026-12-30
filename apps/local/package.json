@@ -26,6 +26,7 @@
     "@connkit/core": "workspace:*",
     "@connkit/protocol": "workspace:*",
     "@connkit/store-sqlite": "workspace:*",
+    "@connkit/transport": "workspace:*",
     "@types/node": "catalog:",
     "@types/ws": "catalog:",
     "esbuild": "catalog:",

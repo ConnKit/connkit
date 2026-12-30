@@ -246,6 +246,9 @@ importers:
       '@connkit/store-sqlite':
         specifier: workspace:*
         version: link:../../packages/store-sqlite
+      '@connkit/transport':
+        specifier: workspace:*
+        version: link:../../packages/transport
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.12
@@ -431,6 +434,28 @@ importers:
         specifier: 'catalog:'
         version: 7.1.2
 
+  packages/transport:
+    dependencies:
+      '@connkit/core':
+        specifier: workspace:*
+        version: link:../core
+      '@connkit/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+      ws:
+        specifier: 'catalog:'
+        version: 8.23.4
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.12
+      '@types/ws':
+        specifier: 'catalog:'
+        version: 8.18.2
+      typescript:
+        specifier: 'catalog:'
+        version: 7.1.2
+
   tests/conformance:
     devDependencies:
       '@connkit/core':
@@ -487,6 +512,9 @@ importers:
       '@connkit/store-sqlite':
         specifier: workspace:*
         version: link:../../packages/store-sqlite
+      '@connkit/transport':
+        specifier: workspace:*
+        version: link:../../packages/transport
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.12
@@ -517,6 +545,9 @@ importers:
       '@connkit/server':
         specifier: workspace:*
         version: link:../../apps/local
+      '@connkit/transport':
+        specifier: workspace:*
+        version: link:../../packages/transport
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.12

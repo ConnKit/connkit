@@ -52,7 +52,7 @@ export function setup(options: { codes?: string[]; limits?: Partial<Limits>; wor
     return Object.assign(peer, { secret: peer.frames[0]?.resume as string });
   };
   const room = (players = 0, max?: number) => {
-    const allocated = ok(relay.create("quiz", max));
+    const allocated = ok(relay.create("quiz", { maxPlayers: max }));
     const host = enter(allocated.ticket);
     const joined = Array.from({ length: players }, () => enter(ok(relay.join("quiz", allocated.code)).ticket));
     for (const peer of [host, ...joined]) peer.take();

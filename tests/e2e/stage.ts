@@ -6,7 +6,7 @@ import { chromium, devices, type Page } from "playwright";
 import type { Ids } from "@connkit/core";
 import { SqliteStore } from "@connkit/store-sqlite";
 import { startServer } from "../../apps/local/src/server.ts";
-import { systemIds } from "../../apps/local/src/system.ts";
+import { systemIds } from "@connkit/transport";
 import { proxy } from "./proxy.ts";
 
 const examples = join(import.meta.dirname, "../../examples");

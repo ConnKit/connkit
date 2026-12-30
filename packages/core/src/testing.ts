@@ -1,4 +1,7 @@
+import type { SnapshotKind } from "@connkit/protocol";
+import type { Backend, Batch, LoadedRoom, Outcome } from "./journal-store.ts";
 import type { Clock, Ids } from "./ports.ts";
+import type { ResponseRecord, SnapshotRecord } from "./store.ts";
 
 /** Deterministic monotonic clock. Timers run in deadline order, ties in insertion order. */
 export class FakeClock implements Clock {
@@ -63,4 +66,55 @@ export function sequentialIds(codes: string[] = []): Ids {
     session: next("s"), ticket: next("ticket-"), resume: next("resume-"), clockEpoch: next("c"), code: () => codes.shift() ?? code(),
     collection: next("col"), recovery: next("RECOVERY"), digest: (secret) => `#${secret}`,
   };
+}
+
+/** What happens to one commit. `lost-answer`: it works, and the caller does not hear of it. */
+export type Fate = "works" | "fails" | "lost-answer";
+
+/** Rooms as a database keeps them for a `JournalStore`: apart from every process, and reached with a delay. */
+export class FakeDatabase {
+  readonly #rooms = new Map<string, LoadedRoom>();
+  commits = 0;
+
+  /** One process's connection. `delay` is for each direction. */
+  backend(clock: Clock, delay: () => number = () => 1, fate: () => Fate = () => "works"): Backend {
+    return {
+      commit: (batch, done) => {
+        const chosen = fate();
+        clock.after(delay(), () => {
+          const outcome = chosen === "fails" ? "failed" : this.commit(batch);
+          clock.after(delay(), () => done(chosen === "works" ? outcome : "failed"));
+        });
+      },
+    };
+  }
+
+  commit(batch: Batch): Outcome {
+    this.commits++;
+    const { session, epoch, version } = batch;
+    const row = this.#rooms.get(session);
+    if (batch.removed) {
+      if (row?.room.epoch === epoch) this.#rooms.delete(session);
+      return "committed";
+    }
+    if (row ? row.room.epoch !== epoch : version > 0) return "lost";
+    if (row && row.version === version + 1) return "committed"; // It was, the first time.
+    if (row && row.version !== version) return "lost";
+    const members = new Map([...(row?.members ?? []).map((member) => [member.id, member] as const), ...batch.members]);
+    for (const id of batch.departed) members.delete(id);
+    const snapshots = new Map<SnapshotKind, SnapshotRecord>([...(row?.snapshots ?? []).map(({ kind, record }) => [kind, record] as const), ...batch.snapshots]);
+    const collections = new Map([...(row?.collections ?? []).map((record) => [record.id, record] as const), ...batch.collections]);
+    const responses: { collection: string; record: ResponseRecord }[] = [...(row?.responses ?? []).filter(({ collection }) => !batch.emptied.has(collection)), ...batch.responses];
+    this.#rooms.set(session, {
+      room: batch.room, version: version + 1, members: [...members.values()], collections: [...collections.values()],
+      snapshots: [...snapshots].map(([kind, record]) => ({ kind, record })), responses,
+    });
+    return "committed";
+  }
+
+  /** Takes every room over for a new process. */
+  load(): LoadedRoom[] {
+    for (const [session, row] of this.#rooms) this.#rooms.set(session, { ...row, room: { ...row.room, epoch: row.room.epoch + 1 } });
+    return [...this.#rooms.values()];
+  }
 }

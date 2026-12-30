@@ -410,8 +410,8 @@ test("fan-out is charged at the size actually delivered, and refused sends are f
 
 test("room and player limits hold", () => {
   const { relay } = setup({ limits: { rooms: 1 } });
-  for (const bad of [0, -1, 1.5, 251, NaN]) assert.deepEqual(relay.create("quiz", bad), { ok: false, code: "MALFORMED" });
-  ok(relay.create("quiz", 250));
+  for (const bad of [0, -1, 1.5, 251, NaN]) assert.deepEqual(relay.create("quiz", { maxPlayers: bad }), { ok: false, code: "MALFORMED" });
+  ok(relay.create("quiz", { maxPlayers: 250 }));
   assert.deepEqual(relay.create("quiz"), { ok: false, code: "FULL" });
 });
 

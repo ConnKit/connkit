@@ -36,8 +36,10 @@ export class Fenced extends Error {
 }
 
 /**
- * Keeps rooms for one relay. Calls are synchronous and return after the commit, so whatever is acknowledged afterwards
- * is as durable as the store. Records are values: neither side changes one that it passed on.
+ * Keeps rooms for one relay. Calls are synchronous. A write that returns is either committed or will be, in the order of
+ * the calls for its room, unless the process ends or the room is lost first. `settled` tells when. The relay holds back
+ * every frame that depends on a write until then, so whatever is acknowledged is as durable as the store. A write that
+ * throws has changed nothing. Records are values: neither side changes one that it passed on.
  */
 export interface Store {
   readonly durability: "memory" | "disk";
@@ -54,6 +56,10 @@ export interface Store {
   submitted(session: string, collection: string, member: string): ResponseRecord[];
   /** Those with `after < seq <= until`, in order. */
   responses(session: string, collection: string, after: number, until: number, limit: number): ResponseRecord[];
+  /** Runs `then` once everything written for this room so far is committed: at once, if it already is. Never if the room is lost. */
+  settled(session: string, then: () => void): void;
+  /** For a store that commits later. `lost` hears of a room whose accepted writes were refused: another process owns it by now. */
+  watch?(lost: (session: string) => void): void;
   close(): void;
 }
 
