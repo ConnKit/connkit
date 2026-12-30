@@ -1,0 +1,19 @@
+{
+  "name": "@connkit/conformance",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test --test-timeout=20000 --test-force-exit *.test.ts && python3 -I fixtures.py"
+  },
+  "devDependencies": {
+    "@connkit/core": "workspace:*",
+    "@connkit/protocol": "workspace:*",
+    "@connkit/sdk": "workspace:*",
+    "@connkit/server": "workspace:*",
+    "@types/node": "catalog:",
+    "@types/ws": "catalog:",
+    "typescript": "catalog:",
+    "ws": "catalog:"
+  }
+}

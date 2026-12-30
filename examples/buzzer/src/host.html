@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Buzzer host</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="host">
+  <main>
+    <section>
+      <p>Scan, or enter the code at <span id="link">…</span></p>
+      <p id="code" aria-label="Room code">······</p>
+      <div id="qr" role="img" aria-label="QR code for the player page"></div>
+    </section>
+    <section>
+      <p id="status" role="status">Starting…</p>
+      <button id="open" disabled>Open round</button>
+      <h2>Players: <span id="count">0</span></h2>
+      <ul id="players"></ul>
+    </section>
+  </main>
+  <script type="module" src="host.js"></script>
+</body>
+</html>
