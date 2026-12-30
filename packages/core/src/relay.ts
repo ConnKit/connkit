@@ -63,6 +63,8 @@ const MARKS = 16;
 const CLAIMS = 8;
 /** Secrets of earlier hosts to remember, two for each. */
 const RETIRED = 32;
+/** Until the next attempt to store something that has already happened. */
+const RETRY_MS = 1_000;
 /** Shortest secret that a claimant may choose for itself. */
 const CLAIM_CHARS = 32;
 
@@ -83,7 +85,7 @@ type Seat = {
   /** Digests, oldest first. At most two: the one last proven to have arrived, and the one sent with the latest welcome. */
   secrets: readonly string[];
   /** For the welcome that is about to be sent. */
-  next?: string | undefined;
+  next?: { resume: string; extra: Partial<Welcome> } | undefined;
   ticket?: string | undefined;
   cancelGrace?: (() => void) | undefined;
 };
@@ -98,6 +100,8 @@ type Session = {
   claims: string[];
   /** When the room ends unless a host is ready before, on this relay's clock. Null while it is active. */
   deadline: number | null;
+  /** What the store does not know yet because it failed: another deadline than this one, and members who are gone. */
+  stored: number | null; owed: Set<string>; cancelRetry: () => void;
   /** Ends the room or the time to restore it, whichever its status calls for. */
   cancelWait: () => void;
   /** The host was gone, not just replaced, since the room was last active. */
@@ -192,7 +196,7 @@ export class Relay {
   #track(app: string, code: string, state: RoomState): Session {
     const session: Session = {
       app, code, state, seats: new Map(), secrets: new Map(), marks: new Set(), egress: new Bucket(this.#clock, this.#limits.egressRate),
-      collections: undefined!, recovery: null, retired: [], claims: [], deadline: null, cancelWait: () => {}, outage: false,
+      collections: undefined!, recovery: null, retired: [], claims: [], deadline: null, stored: null, owed: new Set(), cancelRetry: () => {}, cancelWait: () => {}, outage: false,
     };
     session.collections = this.#collections(session, []);
     this.#codes.set(key(app, code), session);
@@ -231,7 +235,8 @@ export class Relay {
         for (const secret of secrets) session.secrets.set(secret, id);
       }
       session.collections = this.#collections(session, collections);
-      if (room.deadline === null) this.#attempt(session, (tx) => tx.room({ deadline: this.#wall(session.deadline!) }));
+      if (room.deadline === null) this.#settle(session);
+      else session.stored = session.deadline;
       this.#wait(session);
     }
   }
@@ -411,7 +416,9 @@ export class Relay {
     const secrets = [...(credential === undefined ? [] : [credential]), this.#ids.digest(resume)];
     const record = { id: member, secrets, groups: state.groups.get(member) ?? [] };
     const retired = adopts ? [...session.retired, ...seat.secrets].slice(-RETIRED) : session.retired;
+    let extra: Partial<Welcome> = {};
     const saved = this.#guard(session, () => {
+      extra = this.#extras(session, member); // First, since nothing may fail once this is committed.
       if (state.status === "pending") {
         const { session: id, epoch, generation, capacity, joined } = state;
         const { app, code, recovery } = session;
@@ -425,7 +432,7 @@ export class Relay {
     if (!saved || state.status === "ended") return false;
     this.#keepSecrets(session, member, secrets);
     session.retired = retired;
-    seat.next = resume;
+    seat.next = { resume, extra };
     return true;
   }
 
@@ -449,7 +456,7 @@ export class Relay {
 
     const at = this.#clock.now();
     seat.socket = { connection, probe: new Probe(), heard: at, cancelBeat: () => {} };
-    this.#apply(session, { type: "bind", member, resume: seat.next!, at, adopts: adopts !== undefined, extra: this.#extras(session, member) });
+    this.#apply(session, { type: "bind", member, at, adopts: adopts !== undefined, ...seat.next! });
     seat.next = undefined;
     this.#beat(session, member, seat.socket, EARLY_PROBES);
   }
@@ -703,13 +710,19 @@ export class Relay {
     const requestId = event.type === "frame" ? event.frame.requestId : undefined;
     const deadline = state.status === "active" ? null : before.status === "active" ? this.#clock.now() + this.#limits.hostGraceMs : session.deadline;
     // A host is told that a kick or a change of groups failed. Anything else happens whether or not it can be saved.
-    if (!this.#save(session, state, deadline) && event.type === "frame" && (event.frame.op === "kick" || event.frame.op === "group")) {
+    const saved = this.#save(session, state, deadline);
+    if (!saved && event.type === "frame" && (event.frame.op === "kick" || event.frame.op === "group")) {
       this.#send(session, [event.member], errorFrame("NOT_SAVED", requestId));
       return { state: session.state, effects: [], error: "NOT_SAVED" };
     }
     if (session.state.status === "ended") return { state: session.state, effects: [], error: "CLOSED" }; // Lost to another process.
     session.state = state;
     session.deadline = deadline;
+    if (!saved) {
+      for (const id of before.participants.keys()) if (!state.participants.has(id)) session.owed.add(id);
+      session.cancelRetry();
+      session.cancelRetry = this.#clock.after(RETRY_MS, () => this.#settle(session));
+    }
     // A new host device gets its own time to restore, even if the room was already waiting for one.
     const handedOver = state.generation !== before.generation;
     if ((state.status !== before.status || handedOver) && state.status !== "ended") this.#moved(session);
@@ -744,11 +757,42 @@ export class Relay {
     const regrouped = before.groups === after.groups ? [] : [...after.participants.keys()].filter((id) => before.groups.get(id) !== after.groups.get(id));
     if (gone.length + regrouped.length === 0 && deadline === session.deadline) return true;
     // An adoption has already been committed when the room hears of it.
-    return this.#guard(session, () => this.#store.write(authorityOf(after), (tx) => {
-      for (const id of gone) tx.removeMember(id);
+    const saved = this.#guard(session, () => this.#store.write(authorityOf(after), (tx) => {
+      for (const id of [...gone, ...session.owed]) tx.removeMember(id);
       for (const id of regrouped) tx.member({ id, secrets: session.seats.get(id)!.secrets, groups: after.groups.get(id) ?? [] });
-      if (deadline !== session.deadline) tx.room({ deadline: deadline === null ? null : this.#wall(deadline) });
+      if (deadline !== session.stored) tx.room({ deadline: deadline === null ? null : this.#wall(deadline) });
     }));
+    if (saved) {
+      session.owed.clear();
+      session.stored = deadline;
+    }
+    return saved;
+  }
+
+  /** Brings the store up to date with what could not wait for it. A restart would otherwise go by an old deadline, or bring back the departed. */
+  #settle(session: Session): void {
+    session.cancelRetry();
+    const { deadline, owed } = session;
+    if (deadline === session.stored && owed.size === 0) return;
+    const saved = this.#attempt(session, (tx) => {
+      for (const id of owed) tx.removeMember(id);
+      if (deadline !== session.stored) tx.room({ deadline: deadline === null ? null : this.#wall(deadline) });
+    });
+    if (saved) {
+      owed.clear();
+      session.stored = deadline;
+    } else if (session.state.status !== "ended") session.cancelRetry = this.#clock.after(RETRY_MS, () => this.#settle(session));
+  }
+
+  /** Until it worked. A room that has ended must not come back with the next process. */
+  #remove(id: string): void {
+    try {
+      this.#store.remove(id);
+    } catch (error) {
+      this.#counts.notSaved++;
+      this.#report(error);
+      if (!this.#stopped) this.#clock.after(RETRY_MS, () => this.#remove(id));
+    }
   }
 
   /** The member is gone for good, with everything that could bring it back. */
@@ -766,7 +810,7 @@ export class Relay {
   }
 
   #end(session: Session, code: ErrorCode): void {
-    this.#guard(session, () => this.#store.remove(session.state.session));
+    this.#remove(session.state.session);
     this.#forget(session);
     for (const member of [...session.seats.keys()]) this.#drop(session, member, code);
   }
@@ -788,6 +832,7 @@ export class Relay {
     if (this.#codes.get(slot) === session) this.#codes.delete(slot);
     session.state = { ...session.state, status: "ended" };
     session.cancelWait();
+    session.cancelRetry();
     session.collections.dispose();
     this.#endTransfer(session);
     for (const ticket of session.claims) this.#redeem(ticket);

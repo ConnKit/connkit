@@ -381,3 +381,38 @@ test("the store never sees a secret, and the bigger endpoint takes only hosts", 
   r.host.say({ op: "close", requestId: "c" });
   assert.equal(other.clock.pending, 0);
 });
+
+test("what happened while the store failed is stored later, so a restart neither ends an active room nor brings back the departed", () => {
+  let broken = false;
+  const memory = new MemoryStore();
+  const store = Object.assign(Object.create(memory) as Store, {
+    durability: "disk", open: () => memory.open(), create: memory.create.bind(memory), snapshot: memory.snapshot.bind(memory), submitted: memory.submitted.bind(memory),
+    write: ((...args: Parameters<Store["write"]>) => {
+      if (broken) throw new Error("disk full");
+      return memory.write(...args);
+    }) as Store["write"],
+    remove: (session: string) => {
+      if (broken) throw new Error("disk full");
+      memory.remove(session);
+    },
+  });
+  const s = recoverable(2, { world: { ...setup().world, store } });
+  const other = s.room();
+  s.host.socket.closed(); // The deadline is stored now.
+  const host = s.resume(s.sessionId, s.host);
+  assert.ok(typeof host === "object");
+  broken = true;
+  host.say({ op: "ready", requestId: "r" });
+  s.players[0]!.say({ op: "leave", requestId: "l" });
+  other.host.say({ op: "close", requestId: "x" });
+  assert.equal(host.take().at(-1).state, "departed"); // Play goes on regardless.
+  s.wait(5_000);
+  broken = false;
+  s.wait(1_001);
+  s.wait(16 * 60_000); // Long past the old deadline.
+  const after = setup({ world: s.world });
+  assert.equal(after.relay.stats.rooms, 1);
+  const again = after.resume(s.sessionId, host);
+  assert.ok(typeof again === "object");
+  assert.deepEqual(again.take()[0].roster.map(({ member }: { member: string }) => member), ["p2"]);
+});
