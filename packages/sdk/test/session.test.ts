@@ -31,11 +31,11 @@ class FakeSocket {
 }
 
 const welcome = (role: "host" | "participant", session = "s1") => ({
-  op: "welcome", session, id: role === "host" ? "host" : "p1", role, generation: 1, epoch: 1, clockEpoch: "c", status: "active",
+  op: "welcome", session, id: role === "host" ? "host" : "p1", role, generation: 1, epoch: 1, clockEpoch: "c", status: "active", at: 1_000, resume: "secret",
   ...(role === "host" ? { roster: [] } : {}),
 });
 const online = { op: "presence", member: "p1", state: "online" };
-const input = { op: "message", from: "p1", event: "x", data: 1, epoch: 1, receivedAt: 1, seq: 1 };
+const input = { op: "message", from: "p1", event: "x", data: 1, epoch: 1, receivedAt: 1, seq: 1, estimatedSentAt: null, uncertaintyMs: null };
 const output = { op: "message", from: "host", event: "x", data: 1, epoch: 1, receivedAt: 1 };
 const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
 
@@ -81,30 +81,61 @@ test("closing at once discards everything still undelivered, even after a remote
 test("a remote close right after the welcome is reported once, after the frames before it", async (t) => {
   const { entering, socket } = await dial(t, "participant");
   socket.deliver(welcome("participant"), output);
-  socket.drop();
+  socket.drop("CLOSED");
   const player = await entering;
   const seen: unknown[] = [];
   player.on("x", (data: unknown) => seen.push(data));
   player.onClose((error: ConnKitError) => seen.push(error.code));
   await tick();
-  assert.deepEqual(seen, [1, "DISCONNECTED"]);
+  assert.deepEqual(seen, [1, "CLOSED"]);
 });
 
-test("the reason for a disconnect survives a missing close reason", async (t) => {
-  for (const [frames, expected] of [
-    [[{ op: "error", code: "KICKED", retryable: false }], "KICKED"], [[], "DISCONNECTED"],
-  ] as const) {
+test("a terminal reason ends the session even if the close never arrives or gives no reason", async (t) => {
+  for (const code of ["KICKED", "CLOSED", "EXPIRED", "REPLACED"]) {
     const { entering, socket } = await dial(t, "participant");
     socket.deliver(welcome("participant"));
     const player = await entering;
     await tick();
-    const codes: string[] = [];
-    player.onClose((error: ConnKitError) => codes.push(error.code));
-    socket.deliver(...frames);
-    socket.drop();
-    assert.deepEqual(codes, [expected]);
+    const seen: string[] = [];
+    player.onClose((error: ConnKitError) => seen.push(error.code));
+    player.onConnection((state: string) => seen.push(state));
+    socket.deliver({ op: "error", code, retryable: false });
+    assert.deepEqual([seen, player.connected, player.send("x", 1)], [[code], false, "DISCONNECTED"]);
     t.mock.restoreAll();
   }
+});
+
+test("a loss without a reason is temporary, and nothing sent meanwhile is kept", async (t) => {
+  const { entering, socket } = await dial(t, "participant");
+  socket.deliver(welcome("participant"));
+  const player = await entering;
+  await tick();
+  const seen: string[] = [];
+  player.onClose((error: ConnKitError) => seen.push(error.code));
+  player.onConnection((state: string) => seen.push(state));
+  socket.drop();
+  assert.deepEqual([seen, player.send("x", "stale")], [["reconnecting"], "DISCONNECTED"]);
+  while (FakeSocket.last === socket) await tick();
+  const next = FakeSocket.last;
+  next.onopen!();
+  next.deliver(welcome("participant"));
+  assert.deepEqual([seen, player.stats.reconnects], [["reconnecting", "online"], 1]);
+  assert.deepEqual(next.sent.map(({ op }) => op), ["hello", "ping"]); // The ping confirms the new secret.
+  player.leave();
+});
+
+test("no input is queued while the host is away", async (t) => {
+  const { entering, socket } = await dial(t, "participant");
+  socket.deliver({ ...welcome("participant"), status: "suspended" });
+  const player = await entering;
+  await tick();
+  const seen: boolean[] = [];
+  player.onHostChange((online: boolean) => seen.push(online));
+  assert.deepEqual([player.hostOnline, player.send("x", 1)], [false, "PAUSED"]);
+  socket.deliver({ op: "hostStatus", status: "active" });
+  assert.deepEqual([seen, player.send("x", 2)], [[true], "SENT"]);
+  assert.deepEqual(socket.sent.filter(({ op }) => op === "send").map(({ data }) => data), [2]);
+  player.leave();
 });
 
 test("a welcome for another role or session is refused", async (t) => {
@@ -118,7 +149,7 @@ test("a welcome for another role or session is refused", async (t) => {
 
 test("frames that do not fit the role end the connection instead of reaching the app", async (t) => {
   const { seq: _, ...unnumbered } = input;
-  for (const [role, frame] of [["host", unnumbered], ["participant", online], ["participant", input]] as const) {
+  for (const [role, frame] of [["host", unnumbered], ["host", { op: "hostStatus", status: "active" }], ["participant", online], ["participant", input]] as const) {
     const { entering, socket } = await dial(t, role);
     socket.deliver(welcome(role));
     const room = await entering;

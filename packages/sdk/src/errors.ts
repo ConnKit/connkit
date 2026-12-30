@@ -1,7 +1,7 @@
 import { ERRORS, isErrorCode, type ErrorCode as RelayCode } from "@connkit/protocol";
 
 const LOCAL = {
-  DISCONNECTED: { retryable: true, message: "The connection was lost. Join again." },
+  DISCONNECTED: { retryable: true, message: "The connection was lost. Try again shortly." },
   UNREACHABLE: { retryable: true, message: "The relay cannot be reached. Check the network and try again." },
   INVALID_DATA: { retryable: false, message: "A message had an unexpected format." },
 } as const;
