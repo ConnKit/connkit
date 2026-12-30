@@ -1,68 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { LIMITS } from "@connkit/protocol";
-import { Relay, type Limits, type Result } from "../src/index.ts";
-import { FakeClock, sequentialIds } from "../src/testing.ts";
-
-type Allocated = { sessionId: string; code: string; ticket: string };
-const ok = (result: Result<Allocated>): Allocated => {
-  assert.ok(result.ok, JSON.stringify(result));
-  return result;
-};
-
-function setup(options: { codes?: string[]; limits?: Partial<Limits> } = {}) {
-  const clock = new FakeClock();
-  const relay = new Relay({ clock, ids: sequentialIds(options.codes), ...(options.limits ? { limits: options.limits } : {}) });
-  const queue: (() => void)[] = [];
-  /** Lets sockets answer pings between timers, as they would in real time. */
-  const wait = (ms: number) => {
-    const end = clock.now() + ms;
-    for (;;) {
-      for (const answer of queue.splice(0)) answer();
-      if (clock.next === undefined || clock.next > end) break;
-      clock.advanceTo(clock.next);
-    }
-    clock.advanceTo(end);
-  };
-  const dial = () => {
-    const frames: any[] = [];
-    let closed: [number, string] | undefined;
-    const link = {
-      /** Round trip of a transport ping, or undefined for a network that swallows everything. */
-      rtt: 0 as number | undefined,
-      aborted: false,
-    };
-    const socket = relay.connect({
-      send: (text) => void frames.push(JSON.parse(text)), close: (...args) => void (closed ??= args),
-      ping: (id) => void (link.rtt === 0 ? queue.push(() => socket!.pong(id)) : link.rtt !== undefined && clock.after(link.rtt, () => socket!.pong(id))),
-      abort: () => void (link.aborted = true),
-    });
-    return {
-      socket: socket!, frames, link, get closed() { return closed; },
-      say: (frame: object) => socket!.receive(JSON.stringify({ v: 1, ...frame })),
-      /** Frames since the last call. */
-      take: () => frames.splice(0),
-    };
-  };
-  const enter = (ticket: string) => {
-    const peer = dial();
-    peer.say({ op: "hello", ticket });
-    return Object.assign(peer, { secret: peer.frames[0]?.resume as string });
-  };
-  const room = (players = 0, max?: number) => {
-    const allocated = ok(relay.create("quiz", max));
-    const host = enter(allocated.ticket);
-    const joined = Array.from({ length: players }, () => enter(ok(relay.join("quiz", allocated.code)).ticket));
-    for (const peer of [host, ...joined]) peer.take();
-    return { ...allocated, host, players: joined };
-  };
-  /** Comes back with the newest secret the old connection was given. */
-  const resume = (session: string, peer: { secret: string }) => {
-    const result = relay.resume(session, peer.secret);
-    return result.ok ? enter(result.ticket) : result.code;
-  };
-  return { clock, relay, dial, enter, room, resume, wait };
-}
+import { ok, setup } from "./harness.ts";
 
 test("two creates that draw the same code get different rooms", () => {
   const { relay } = setup({ codes: ["SAME22", "SAME22", "OTHER2"] });
@@ -245,7 +184,11 @@ test("a room without its host is suspended, takes no inputs and comes back with 
   const host = resume(r.sessionId, r.host);
   assert.ok(typeof host === "object");
   assert.deepEqual(host.take()[0].roster, [{ member: "p1", state: "online" }, { member: "p2", state: "disconnected" }]);
+  here.say({ op: "send", event: "buzz", data: 1 });
+  assert.deepEqual(here.take().map(({ code }) => code), ["HOST_AWAY"]); // The host has to catch up first.
+  host.say({ op: "ready", requestId: "r" });
   assert.deepEqual(here.take(), [{ v: 1, op: "hostStatus", status: "active" }]);
+  assert.deepEqual(host.take(), [{ v: 1, op: "ack", requestId: "r" }]);
   wait(89_999);
   assert.deepEqual(host.take(), []);
   wait(1);
@@ -384,6 +327,7 @@ test("replacing a live host does not extend anyone's grace period", () => {
   wait(85_000);
   const host = resume(r.sessionId, r.host);
   assert.ok(typeof host === "object");
+  host.say({ op: "ready", requestId: "r" });
   host.take();
   wait(5_000);
   assert.deepEqual(host.take().map((frame) => frame.state), ["departed"]);
@@ -400,6 +344,7 @@ test("reconnecting for hours leaves nothing behind", () => {
     if (i % 3) host.socket.closed();
     [player, host] = [resume(r.sessionId, player), resume(r.sessionId, host)] as [typeof player, typeof host];
   }
+  host.say({ op: "ready", requestId: "r" });
   wait(20_000);
   assert.deepEqual([clock.pending, relay.stats], [timers, { rooms: 1, tickets: 0, strangers: 0 }]);
 });

@@ -1,6 +1,8 @@
 /** Monotonic milliseconds plus timers. */
 export interface Clock {
   now(): number;
+  /** Wall-clock milliseconds, only for what has to make sense to another process. Advances in step with `now`. */
+  wall(): number;
   /** Returns a function that cancels the timer. */
   after(ms: number, fn: () => void): () => void;
 }
@@ -11,6 +13,11 @@ export interface Ids {
   ticket(): string;
   resume(): string;
   clockEpoch(): string;
+  collection(): string;
+  /** A code for a host to write down, in the form that `normalizeCredential` returns. */
+  recovery(): string;
+  /** One way. Secrets are compared and stored only in this form. */
+  digest(secret: string): string;
 }
 
 /** One client socket. Every call is fire and forget; the transport bounds its own queue. */

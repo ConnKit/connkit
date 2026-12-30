@@ -1,10 +1,11 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer as createSecureServer } from "node:https";
 import { realpath } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import { WebSocketServer } from "ws";
-import { Relay, type Clock, type Ids, type Limits, type Metrics } from "@connkit/core";
-import { LIMITS, RELAY_PATH } from "@connkit/protocol";
+import { MemoryStore, Relay, type Clock, type Ids, type Limits, type Metrics, type Store } from "@connkit/core";
+import { HOST_RELAY_PATH, LIMITS, RELAY_PATH } from "@connkit/protocol";
 import { discover, refusal, route, type Answer } from "./discovery.ts";
 import { serveFile } from "./files.ts";
 import { Outbox, QueueBudget, type QueueLimits, type QueueMetrics } from "./outbox.ts";
@@ -18,6 +19,10 @@ export type ServerOptions = {
   directory?: string;
   /** Origin participants should use, given the bound port. */
   joinOrigin?: (port: number) => string;
+  /** Certificate chain and private key in PEM form. Serves HTTPS and WSS instead of HTTP and WS. */
+  tls?: { cert: string | Buffer; key: string | Buffer };
+  /** Where rooms are kept. Memory by default. The server closes it. */
+  store?: Store;
   limits?: Partial<Limits>;
   queues?: Partial<QueueLimits>;
   /** TCP connections of any kind, and the WebSockets among them. */
@@ -46,7 +51,8 @@ export type RunningServer = { port: number; relay: Relay; queuedBytes(): number;
 
 export async function startServer(options: ServerOptions): Promise<RunningServer> {
   const clock = options.clock ?? systemClock();
-  const relay = new Relay({ clock, ids: options.ids ?? systemIds, ...(options.limits ? { limits: options.limits } : {}) });
+  const store = options.store ?? new MemoryStore();
+  const relay = new Relay({ clock, ids: options.ids ?? systemIds, store, report: (error) => console.error(error), ...(options.limits ? { limits: options.limits } : {}) });
   const budget = new QueueBudget({ ...SERVER_LIMITS.queues, ...options.queues });
   const directory = options.directory === undefined ? undefined : await realpath(options.directory);
   const outboxes = new Set<Outbox>();
@@ -54,7 +60,8 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
 
   const maxSockets = options.sockets ?? SERVER_LIMITS.sockets;
   /** A ticket is a promise of a socket, so allocation stops before the promise cannot be kept. */
-  const full = () => sockets.clients.size + relay.stats.tickets >= maxSockets;
+  const connected = () => players.clients.size + hosts.clients.size;
+  const full = () => connected() + relay.stats.tickets >= maxSockets;
 
   const reply = (res: ServerResponse, { status, body }: Answer) => {
     // An idle connection kept for reuse may be dead by the time a phone wants to resume, and would cost it a timeout.
@@ -78,30 +85,35 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     res.writeHead(404, { "content-type": "text/plain; charset=utf-8" }).end("Not found\n");
   }
 
-  const http = createServer((req, res) => {
+  const answer = (req: IncomingMessage, res: ServerResponse) => {
     handle(req, res).catch((error) => {
       if (req.destroyed && !res.headersSent) return; // The client went away mid-request.
       console.error(error);
       if (res.headersSent) res.destroy();
       else reply(res, refusal("INTERNAL"));
     });
-  });
+  };
+  const http = options.tls ? createSecureServer(options.tls, answer) : createServer(answer);
   http.maxConnections = options.connections ?? SERVER_LIMITS.connections;
 
-  const sockets = new WebSocketServer({
-    noServer: true, maxPayload: LIMITS.frameBytes, perMessageDeflate: false,
+  const acceptor = (maxPayload: number) => new WebSocketServer({
+    noServer: true, maxPayload, perMessageDeflate: false,
     autoPong: false, // Answered through the outbox, which has limits.
     ...{ closeTimeout: CLOSE_MS }, // Missing from @types/ws.
   });
+  // The frame limit applies before a frame is read, so before anyone knows who sent it. Hosts get an endpoint of their own.
+  const players = acceptor(LIMITS.frameBytes);
+  const hosts = acceptor(LIMITS.hostFrameBytes);
   http.on("upgrade", (req, socket, head) => {
     socket.on("error", () => socket.destroy());
     const path = (req.url ?? "").split("?", 1)[0];
-    if (path !== RELAY_PATH || sockets.clients.size >= maxSockets) {
-      return void socket.end(`HTTP/1.1 ${path === RELAY_PATH ? "503 Service Unavailable" : "404 Not Found"}\r\nConnection: close\r\n\r\n`);
+    const sockets = path === RELAY_PATH ? players : path === HOST_RELAY_PATH ? hosts : undefined;
+    if (!sockets || connected() >= maxSockets) {
+      return void socket.end(`HTTP/1.1 ${sockets ? "503 Service Unavailable" : "404 Not Found"}\r\nConnection: close\r\n\r\n`);
     }
     sockets.handleUpgrade(req, socket, head, (client) => {
       const outbox = new Outbox(client, budget, clock);
-      const peer = relay.connect(outbox);
+      const peer = relay.connect(outbox, sockets === hosts ? { host: true } : undefined);
       client.on("error", () => {}); // A close event always follows and does the cleanup.
       if (!peer) return client.close(1013, "FULL");
       outboxes.add(outbox);
@@ -131,6 +143,8 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
   } catch (error) {
     cancelSweep();
     lag.disable();
+    relay.stop();
+    store.close();
     throw error;
   }
   const { port } = http.address() as AddressInfo;
@@ -141,7 +155,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     relay,
     queuedBytes: () => budget.used,
     metrics: () => ({
-      ...relay.metrics, rooms: relay.stats.rooms, sockets: sockets.clients.size,
+      ...relay.metrics, rooms: relay.stats.rooms, sockets: connected(),
       queue: { ...budget.metrics, oldestMs: Math.max(0, ...[...outboxes].map((outbox) => outbox.age)) },
       eventLoopDelayMs: { p99: lag.percentile(99) / 1e6, max: lag.max / 1e6 },
     }),
@@ -153,11 +167,12 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       http.closeIdleConnections();
       // Clients get a moment to read why the room ended.
       const force = setTimeout(() => {
-        for (const client of sockets.clients) client.terminate();
+        for (const client of [...players.clients, ...hosts.clients]) client.terminate();
         http.closeAllConnections();
       }, 500);
       await closed;
       clearTimeout(force);
+      store.close();
     },
   };
 }

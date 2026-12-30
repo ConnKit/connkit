@@ -1,9 +1,14 @@
-import { byteLength, errorFrame, normalizeCode, parseClientFrame, type Checked, type ClientFrame, type ErrorCode, type ServerFrame } from "@connkit/protocol";
+import {
+  byteLength, errorFrame, normalizeCode, normalizeCredential, parseClientFrame,
+  type Checked, type ClientFrame, type ErrorCode, type ServerFrame, type Welcome,
+} from "@connkit/protocol";
 import { Bucket, type Rate } from "./bucket.ts";
+import { COLLECTION_LIMITS, Collections, type CollectionFrame, type CollectionLimits } from "./collections.ts";
 import { Histogram } from "./metrics.ts";
 import type { Clock, Connection, Ids } from "./ports.ts";
 import { Probe } from "./probe.ts";
 import { createRoom, HOST, step, type RoomEvent, type RoomState, type Step } from "./room.ts";
+import { Fenced, type SnapshotRecord, type Store, type Transaction } from "./store.ts";
 
 export type Limits = {
   rooms: number;
@@ -20,10 +25,15 @@ export type Limits = {
   /** How long a disconnected participant keeps its seat, and a room its missing host. */
   participantGraceMs: number;
   hostGraceMs: number;
+  /** How long a returning or new host may take to get ready before another device may take over. */
+  restoreMs: number;
+  /** Lifetime of an unused transfer code. */
+  transferMs: number;
   participantRate: Rate;
   hostRate: Rate;
   /** Bytes a host may cause to be delivered in one room. */
   egressRate: Rate;
+  collections: CollectionLimits;
 };
 
 export const DEFAULT_LIMITS: Limits = {
@@ -36,9 +46,12 @@ export const DEFAULT_LIMITS: Limits = {
   silenceMs: 30_000,
   participantGraceMs: 90_000,
   hostGraceMs: 15 * 60_000,
+  restoreMs: 2 * 60_000,
+  transferMs: 5 * 60_000,
   participantRate: { perSecond: 20, burst: 40 },
   hostRate: { perSecond: 200, burst: 400 },
   egressRate: { perSecond: 8 * 2 ** 20, burst: 16 * 2 ** 20 },
+  collections: COLLECTION_LIMITS,
 };
 
 /** Extra probes right after a bind, so that a baseline exists before the first round. */
@@ -46,11 +59,19 @@ const EARLY_PROBES = 4;
 const EARLY_PROBE_MS = 200;
 /** Markers a host may have waiting. */
 const MARKS = 16;
+/** Unused tickets of devices that want to take over one room. */
+const CLAIMS = 8;
+/** Secrets of earlier hosts to remember, two for each. */
+const RETIRED = 32;
+/** Shortest secret that a claimant may choose for itself. */
+const CLAIM_CHARS = 32;
 
 /** Close code for every deliberate disconnect. The preceding `error` frame and the close reason carry the code. */
 export const CLOSE_CODE = 4000;
+/** Close code when only this process goes away. The room can be resumed at its next one. */
+export const RESTART_CODE = 1012;
 
-export type Allocated = { sessionId: string; code: string; ticket: string };
+export type Allocated = { sessionId: string; code: string; ticket: string; host: boolean };
 export type Result<T> = ({ ok: true } & T) | { ok: false; code: ErrorCode };
 
 type Bound = { connection: Connection; probe: Probe; heard: number; cancelBeat: () => void };
@@ -59,18 +80,34 @@ type Seat = {
   socket?: Bound | undefined;
   /** Kept across sockets, so reconnecting does not refill it. */
   rate: Bucket;
-  /** Oldest first. At most two: the one last proven to have arrived, and the one sent with the latest welcome. */
-  secrets: string[];
+  /** Digests, oldest first. At most two: the one last proven to have arrived, and the one sent with the latest welcome. */
+  secrets: readonly string[];
+  /** For the welcome that is about to be sent. */
+  next?: string | undefined;
   ticket?: string | undefined;
   cancelGrace?: (() => void) | undefined;
 };
 type Session = {
   app: string; code: string; state: RoomState; seats: Map<string, Seat>;
-  /** Resume secret to member. */
+  /** Digest of a resume secret to member. */
   secrets: Map<string, string>;
-  marks: Set<() => void>; egress: Bucket;
+  marks: Set<() => void>; egress: Bucket; collections: Collections;
+  /** Digests of the recovery code, and of what earlier hosts had. */
+  recovery: string | null; retired: readonly string[];
+  transfer?: { proof: string; cancel: () => void } | undefined;
+  claims: string[];
+  /** When the room ends unless a host is ready before, on this relay's clock. Null while it is active. */
+  deadline: number | null;
+  /** Ends the room or the time to restore it, whichever its status calls for. */
+  cancelWait: () => void;
+  /** The host was gone, not just replaced, since the room was last active. */
+  outage: boolean;
 };
-type Grant = { session: Session; member: string; credential: string | undefined; cancel: () => void };
+/** `credential` is the digest that led to it, if any. `adopts`: the bearer wants to become the host of that generation. */
+type Grant = {
+  session: Session; member: string; credential: string | undefined; cancel: () => void;
+  adopts?: { proof: string; generation: number };
+};
 
 export type Metrics = {
   /** Time from reading a frame to queueing everything it caused. */
@@ -84,6 +121,11 @@ export type Metrics = {
   rateLimited: number;
   egressLimited: number;
   hostAway: number;
+  /** Rooms taken over by another host device. */
+  adoptions: number;
+  /** Commits to the store, during which the relay does nothing else, and those that failed. */
+  commitMs: Histogram["summary"];
+  notSaved: number;
   /** Round trips the relay measured, over all sockets. Slowest is null without any. */
   timing: { sockets: number; measured: number; slowestMs: number | null };
 };
@@ -101,19 +143,26 @@ export class Relay {
   readonly #clock: Clock;
   readonly #ids: Ids;
   readonly #limits: Limits;
+  readonly #store: Store;
+  readonly #report: (error: unknown) => void;
   readonly #codes = new Map<string, Session>();
   readonly #sessions = new Map<string, Session>();
   readonly #grants = new Map<string, Grant>();
   /** Refuses each socket that has not said hello yet. */
   readonly #strangers = new Set<(code: ErrorCode) => void>();
   readonly #delay = new Histogram();
-  readonly #counts = { resumes: 0, replaced: 0, silent: 0, rateLimited: 0, egressLimited: 0, hostAway: 0 };
+  readonly #commits = new Histogram();
+  readonly #counts = { resumes: 0, replaced: 0, silent: 0, rateLimited: 0, egressLimited: 0, hostAway: 0, adoptions: 0, notSaved: 0 };
   #stopped = false;
 
-  constructor(options: { clock: Clock; ids: Ids; limits?: Partial<Limits> }) {
+  /** Takes over the rooms in `store`. `report` hears of commits that failed. */
+  constructor(options: { clock: Clock; ids: Ids; store: Store; limits?: Partial<Limits>; report?: (error: unknown) => void }) {
     this.#clock = options.clock;
     this.#ids = options.ids;
+    this.#store = options.store;
+    this.#report = options.report ?? (() => {});
     this.#limits = { ...DEFAULT_LIMITS, ...options.limits };
+    this.#restore();
   }
 
   get stats(): { rooms: number; tickets: number; strangers: number } {
@@ -125,7 +174,7 @@ export class Relay {
     const sockets = [...this.#sessions.values()].flatMap(({ seats }) => [...seats.values()]).flatMap(({ socket }) => socket ?? []);
     const rtts = sockets.flatMap(({ probe }) => probe.measure(now)?.rttMs ?? []);
     const slowestMs = rtts.reduce<number | null>((slowest, rtt) => Math.max(slowest ?? 0, rtt), null);
-    return { relayDelayMs: this.#delay.summary, ...this.#counts, timing: { sockets: sockets.length, measured: rtts.length, slowestMs } };
+    return { relayDelayMs: this.#delay.summary, ...this.#counts, commitMs: this.#commits.summary, timing: { sockets: sockets.length, measured: rtts.length, slowestMs } };
   }
 
   create(app: string, maxPlayers = this.#limits.players.default): Result<Allocated> {
@@ -137,33 +186,110 @@ export class Relay {
       if (tries === 20) return { ok: false, code: "FULL" };
       code = this.#ids.code();
     }
+    return this.#grant(this.#track(app, code, createRoom(this.#ids.session(), this.#ids.clockEpoch(), maxPlayers)), HOST);
+  }
+
+  #track(app: string, code: string, state: RoomState): Session {
     const session: Session = {
-      app, code, state: createRoom(this.#ids.session(), this.#ids.clockEpoch(), maxPlayers),
-      seats: new Map(), secrets: new Map(), marks: new Set(), egress: new Bucket(this.#clock, this.#limits.egressRate),
+      app, code, state, seats: new Map(), secrets: new Map(), marks: new Set(), egress: new Bucket(this.#clock, this.#limits.egressRate),
+      collections: undefined!, recovery: null, retired: [], claims: [], deadline: null, cancelWait: () => {}, outage: false,
     };
+    session.collections = this.#collections(session, []);
     this.#codes.set(key(app, code), session);
-    this.#sessions.set(session.state.session, session);
-    return this.#grant(session, HOST);
+    this.#sessions.set(state.session, session);
+    return session;
+  }
+
+  #collections(session: Session, records: ConstructorParameters<typeof Collections>[1]): Collections {
+    return new Collections({
+      clock: this.#clock, ids: this.#ids, store: this.#store, limits: this.#limits.collections,
+      state: () => session.state,
+      write: (change) => this.#write(session, change),
+      attempt: (change) => this.#attempt(session, change),
+      send: (to, frame) => this.#send(session, to, frame),
+    }, records);
+  }
+
+  /** Rooms of an earlier process. Nobody is connected, and the time for a host to return goes on where it was. */
+  #restore(): void {
+    for (const { room, members, collections } of this.#store.open()) {
+      const left = room.deadline === null ? this.#limits.hostGraceMs : Math.min(room.deadline - this.#clock.wall(), this.#limits.hostGraceMs);
+      if (left <= 0) {
+        this.#store.remove(room.session);
+        continue;
+      }
+      const players = members.filter(({ id }) => id !== HOST);
+      const session = this.#track(room.app, room.code, {
+        ...createRoom(room.session, this.#ids.clockEpoch(), room.capacity),
+        epoch: room.epoch, generation: room.generation, joined: room.joined, status: "suspended", host: "disconnected",
+        participants: new Map(players.map(({ id }) => [id, "disconnected"])),
+        groups: new Map(players.flatMap(({ id, groups }) => (groups.length ? [[id, groups]] : []))),
+      });
+      Object.assign(session, { recovery: room.recovery, retired: room.retired, outage: true, deadline: this.#clock.now() + left });
+      for (const { id, secrets } of members) {
+        this.#seat(session, id).secrets = secrets;
+        for (const secret of secrets) session.secrets.set(secret, id);
+      }
+      session.collections = this.#collections(session, collections);
+      if (room.deadline === null) this.#attempt(session, (tx) => tx.room({ deadline: this.#wall(session.deadline!) }));
+      this.#wait(session);
+    }
   }
 
   join(app: string, rawCode: string): Result<Allocated> {
-    const code = normalizeCode(rawCode);
-    const session = code && this.#codes.get(key(app, code));
-    if (!session) return { ok: false, code: "NOT_FOUND" };
+    const session = this.#find(app, rawCode);
+    if (typeof session === "string") return { ok: false, code: session };
     const { reserved, error } = this.#apply(session, { type: "reserve" });
     return reserved === undefined ? { ok: false, code: error ?? "INTERNAL" } : this.#grant(session, reserved);
   }
 
+  #find(app: string, rawCode: string): Session | ErrorCode {
+    if (this.#stopped) return "INTERNAL";
+    const code = normalizeCode(rawCode);
+    return (code && this.#codes.get(key(app, code))) || "NOT_FOUND";
+  }
+
   /** A new ticket for a member that proves it was there. It does not matter whether its old socket still looks alive. */
-  resume(sessionId: string, credential: string): Result<Allocated> {
+  resume(sessionId: string, secret: string): Result<Allocated> {
     const session = this.#sessions.get(sessionId);
-    if (!session) return { ok: false, code: "EXPIRED" };
+    // Rooms on disk are back when the relay is.
+    if (!session) return { ok: false, code: this.#stopped && this.#store.durability === "disk" ? "INTERNAL" : "EXPIRED" };
+    const credential = this.#ids.digest(secret);
     const member = session.secrets.get(credential);
-    return member === undefined ? { ok: false, code: "INVALID_CREDENTIAL" } : this.#grant(session, member, credential);
+    if (member !== undefined) return this.#grant(session, member, credential);
+    return { ok: false, code: session.retired.includes(credential) ? "STALE_HOST" : "INVALID_CREDENTIAL" };
+  }
+
+  /**
+   * A ticket to become the host in place of the current device. Nothing changes until it is used, and everything is
+   * checked again then. The same claimant can ask again after a lost response, even if it has already won.
+   */
+  adopt(app: string, rawCode: string, rawCredential: string, claim: string): Result<Allocated & { generation: number }> {
+    const session = this.#find(app, rawCode);
+    if (typeof session === "string") return { ok: false, code: session };
+    if (claim.length < CLAIM_CHARS) return { ok: false, code: "MALFORMED" };
+    const credential = this.#ids.digest(claim);
+    const { generation } = session.state;
+    const granted = (result: Result<Allocated>) => (result.ok ? { ...result, generation } : result);
+    if (session.secrets.get(credential) === HOST) return granted(this.#grant(session, HOST, credential));
+    if (session.retired.includes(credential)) return { ok: false, code: "STALE_HOST" };
+    const code = normalizeCredential(rawCredential);
+    const adopts = { proof: code === undefined ? "" : this.#ids.digest(code), generation };
+    const refused = this.#refuses(session, adopts);
+    return refused ? { ok: false, code: refused } : granted(this.#grant(session, HOST, credential, adopts));
+  }
+
+  /** Why the room cannot be taken over with this proof now. */
+  #refuses({ state, recovery, transfer }: Session, { proof, generation }: NonNullable<Grant["adopts"]>): ErrorCode | undefined {
+    if (state.generation !== generation) return "STALE_HOST";
+    // The host approved a transfer by asking for its code, so it may still be connected.
+    if (transfer?.proof === proof) return undefined;
+    if (recovery !== proof) return "INVALID_CREDENTIAL";
+    return state.status === "suspended" ? undefined : "HOST_ACTIVE";
   }
 
   /** Undefined when too many sockets are waiting to say hello. The transport then closes this one. */
-  connect(connection: Connection): RelaySocket | undefined {
+  connect(connection: Connection, only?: { host: true }): RelaySocket | undefined {
     if (this.#stopped || this.#strangers.size >= this.#limits.strangers) return undefined;
     let bound: { session: Session; member: string } | undefined;
     const settle = () => {
@@ -175,20 +301,37 @@ export class Relay {
       farewell(connection, code);
     };
     this.#strangers.add(refuse);
+    const release = ({ session, member, credential }: Grant, code: ErrorCode) => {
+      refuse(code);
+      if (credential === undefined) this.#apply(session, { type: "expire", member }); // The seat depended on this ticket.
+    };
     const cancel = this.#clock.after(this.#limits.helloMs, () => refuse("INVALID_CREDENTIAL"));
 
+    const receive = (text: string | null) => {
+      if (bound) return this.#receive(bound.session, bound.member, connection, text);
+      if (!this.#strangers.has(refuse)) return;
+      const hello = text === null ? ({ ok: false, code: "MALFORMED" } as const) : parseClientFrame(text);
+      if (!hello.ok) return refuse(hello.code);
+      if (hello.value.op !== "hello") return refuse("FORBIDDEN");
+      const grant = this.#redeem(hello.value.ticket);
+      if (!grant) return refuse("INVALID_CREDENTIAL");
+      if (only && grant.member !== HOST) return release(grant, "FORBIDDEN");
+      const refused = grant.adopts && this.#refuses(grant.session, grant.adopts);
+      if (refused) return refuse(refused);
+      if (!this.#admit(grant)) return release(grant, "NOT_SAVED");
+      settle();
+      bound = grant;
+      this.#bind(grant, connection);
+    };
     return {
       receive: (text) => {
-        if (bound) return this.#receive(bound.session, bound.member, connection, text);
-        if (!this.#strangers.has(refuse)) return;
-        const hello = text === null ? ({ ok: false, code: "MALFORMED" } as const) : parseClientFrame(text);
-        if (!hello.ok) return refuse(hello.code);
-        if (hello.value.op !== "hello") return refuse("FORBIDDEN");
-        const grant = this.#redeem(hello.value.ticket);
-        if (!grant) return refuse("INVALID_CREDENTIAL");
-        settle();
-        bound = grant;
-        this.#bind(grant, connection);
+        try {
+          receive(text);
+        } catch (error) {
+          // One room's trouble, such as a store that cannot be read, must not stop the others.
+          this.#report(error);
+          connection.abort();
+        }
       },
       pong: (id) => {
         const socket = bound && this.#current(bound, connection);
@@ -204,29 +347,41 @@ export class Relay {
     };
   }
 
-  /** Ends every room, disconnects everyone and refuses anything new. */
+  /** Disconnects everyone and refuses anything new. Ends every room, unless they are on disk for the next process. */
   stop(): void {
     this.#stopped = true;
-    for (const refuse of [...this.#strangers]) refuse("CLOSED");
-    for (const session of [...this.#codes.values()]) this.#end(session, "CLOSED");
+    const survives = this.#store.durability === "disk";
+    for (const refuse of [...this.#strangers]) refuse(survives ? "INTERNAL" : "CLOSED");
+    for (const session of [...this.#codes.values()]) {
+      if (survives && session.state.status !== "pending") this.#abandon(session);
+      else this.#end(session, "CLOSED");
+    }
   }
 
-  #grant(session: Session, member: string, credential?: string): Result<Allocated> {
+  #seat(session: Session, member: string): Seat {
     let seat = session.seats.get(member);
     if (!seat) {
       const rate = member === HOST ? this.#limits.hostRate : this.#limits.participantRate;
       session.seats.set(member, (seat = { rate: new Bucket(this.#clock, rate), secrets: [] }));
     }
-    if (seat.ticket !== undefined) this.#redeem(seat.ticket); // One at a time, however often a client retries.
+    return seat;
+  }
+
+  #grant(session: Session, member: string, credential?: string, adopts?: Grant["adopts"]): Result<Allocated> {
+    const seat = this.#seat(session, member);
+    // One at a time, however often a client retries. Devices that compete for the room each have their own.
+    const previous = adopts ? (session.claims.length >= CLAIMS ? session.claims[0] : undefined) : seat.ticket;
+    if (previous !== undefined) this.#redeem(previous);
     const ticket = this.#ids.ticket();
     const cancel = this.#clock.after(this.#limits.ticketMs, () => {
       this.#redeem(ticket);
       // A seat that has a secret does not depend on this ticket.
       if (credential === undefined) this.#apply(session, { type: "expire", member });
     });
-    this.#grants.set(ticket, { session, member, credential, cancel });
-    seat.ticket = ticket;
-    return { ok: true, sessionId: session.state.session, code: session.code, ticket };
+    this.#grants.set(ticket, { session, member, credential, cancel, ...(adopts ? { adopts } : {}) });
+    if (adopts) session.claims.push(ticket);
+    else seat.ticket = ticket;
+    return { ok: true, sessionId: session.state.session, code: session.code, ticket, host: member === HOST };
   }
 
   /** Single use. A ticket names a session, never a code, so it cannot reach a room that later reuses the code. */
@@ -237,6 +392,7 @@ export class Relay {
     this.#grants.delete(ticket);
     const seat = grant.session.seats.get(grant.member);
     if (seat?.ticket === ticket) seat.ticket = undefined;
+    grant.session.claims = grant.session.claims.filter((claim) => claim !== ticket);
     return grant;
   }
 
@@ -245,34 +401,108 @@ export class Relay {
     return socket?.connection === connection ? socket : undefined;
   }
 
-  #bind({ session, member, credential }: Grant, connection: Connection): void {
-    const seat = session.seats.get(member)!;
-    if (credential !== undefined) this.#counts.resumes++;
-    if (seat.socket) {
-      this.#counts.replaced++;
-      this.#unbind(session, member);
-      farewell(seat.socket.connection, "REPLACED");
-    }
-    seat.cancelGrace?.();
-
+  /** Commits what a member needs to come back, and with it the change of host. False if that failed. */
+  #admit(grant: Grant): boolean {
+    const { session, member, credential, adopts } = grant;
+    const { state } = session;
+    const seat = this.#seat(session, member);
     const resume = this.#ids.resume();
     // The client has shown that it holds `credential`, so nothing else it was sent before matters.
-    this.#keepSecrets(session, member, credential === undefined ? [resume] : [credential, resume]);
-    const at = this.#clock.now();
-    const wasSuspended = session.state.status === "suspended";
-    seat.socket = { connection, probe: new Probe(), heard: at, cancelBeat: () => {} };
-    this.#apply(session, { type: "bind", member, resume, at });
-    this.#beat(session, member, seat.socket, EARLY_PROBES);
-
-    // Seats lost while the host was away start their grace period now.
-    if (wasSuspended && member === HOST) for (const [id, seat] of session.state.participants) if (seat === "disconnected") this.#startGrace(session, id);
+    const secrets = [...(credential === undefined ? [] : [credential]), this.#ids.digest(resume)];
+    const record = { id: member, secrets, groups: state.groups.get(member) ?? [] };
+    const retired = adopts ? [...session.retired, ...seat.secrets].slice(-RETIRED) : session.retired;
+    const saved = this.#guard(session, () => {
+      if (state.status === "pending") {
+        const { session: id, epoch, generation, capacity, joined } = state;
+        const { app, code, recovery } = session;
+        this.#store.create({ session: id, app, code, capacity, joined, epoch, generation, deadline: null, recovery, retired }, [record]);
+      } else this.#store.write(authorityOf(state), (tx) => {
+        tx.member(record);
+        if (credential === undefined) tx.room({ joined: state.joined }); // Or a restarted relay could give out this ID again.
+        if (adopts) tx.room({ generation: state.generation + 1, retired });
+      });
+    });
+    if (!saved || state.status === "ended") return false;
+    this.#keepSecrets(session, member, secrets);
+    session.retired = retired;
+    seat.next = resume;
+    return true;
   }
 
-  #keepSecrets(session: Session, member: string, secrets: string[]): void {
+  #bind({ session, member, credential, adopts }: Grant, connection: Connection): void {
+    const seat = session.seats.get(member)!;
+    const replaced = seat.socket;
+    if (replaced) {
+      this.#unbind(session, member);
+      farewell(replaced.connection, adopts ? "STALE_HOST" : "REPLACED");
+    }
+    if (adopts) {
+      this.#counts.adoptions++;
+      if (seat.ticket !== undefined) this.#redeem(seat.ticket);
+      this.#endTransfer(session);
+    } else if (credential !== undefined) {
+      this.#counts.resumes++;
+      if (replaced) this.#counts.replaced++;
+    }
+    seat.cancelGrace?.();
+    seat.cancelGrace = undefined;
+
+    const at = this.#clock.now();
+    seat.socket = { connection, probe: new Probe(), heard: at, cancelBeat: () => {} };
+    this.#apply(session, { type: "bind", member, resume: seat.next!, at, adopts: adopts !== undefined, extra: this.#extras(session, member) });
+    seat.next = undefined;
+    this.#beat(session, member, seat.socket, EARLY_PROBES);
+  }
+
+  /** What a welcome says beyond the room's own state. */
+  #extras({ state: { session }, collections }: Session, member: string): Partial<Welcome> {
+    const shared = this.#store.snapshot(session, "state");
+    const state = shared ? { state: { revision: shared.revision, data: JSON.parse(shared.data) } } : {};
+    if (member !== HOST) {
+      const open = collections.openTo(member);
+      return { ...state, ...(open.length ? { collections: open } : {}) };
+    }
+    const checkpoint = this.#store.snapshot(session, "checkpoint");
+    return { ...state, durability: this.#store.durability, ...(checkpoint ? { checkpoint: infoOf(checkpoint) } : {}) };
+  }
+
+  /** Only in memory. */
+  #keepSecrets(session: Session, member: string, secrets: readonly string[]): void {
     const seat = session.seats.get(member)!;
     for (const old of seat.secrets) session.secrets.delete(old);
     for (const secret of secrets) session.secrets.set(secret, member);
     seat.secrets = secrets;
+  }
+
+  /** Runs something that commits. A failure is reported and leaves this relay's memory as it was. */
+  #guard(session: Session, commit: () => void): boolean {
+    const started = this.#clock.now();
+    try {
+      commit();
+      this.#commits.record(this.#clock.now() - started);
+      return true;
+    } catch (error) {
+      this.#counts.notSaved++;
+      this.#report(error);
+      // Another process owns the room now. Its clients have to find that one.
+      if (error instanceof Fenced) this.#abandon(session);
+      return false;
+    }
+  }
+
+  #write<T>(session: Session, change: (tx: Transaction) => T): T {
+    const started = this.#clock.now();
+    const result = this.#store.write(authorityOf(session.state), change);
+    this.#commits.record(this.#clock.now() - started);
+    return result;
+  }
+
+  #attempt(session: Session, change: (tx: Transaction) => void): boolean {
+    return this.#guard(session, () => void this.#store.write(authorityOf(session.state), change));
+  }
+
+  #wall(at: number): number {
+    return this.#clock.wall() + at - this.#clock.now();
   }
 
   #beat(session: Session, member: string, socket: Bound, early: number): void {
@@ -308,14 +538,42 @@ export class Relay {
     this.#unbind(session, member);
     session.seats.get(member)!.socket = undefined;
     this.#apply(session, { type: "lost", member });
-    if (member === HOST || session.state.status === "active") this.#startGrace(session, member);
+    if (member === HOST) session.outage = true;
+    else if (session.state.status === "active") this.#startGrace(session, member);
   }
 
   #startGrace(session: Session, member: string): void {
     const seat = session.seats.get(member)!;
     seat.cancelGrace?.();
-    seat.cancelGrace = this.#clock.after(member === HOST ? this.#limits.hostGraceMs : this.#limits.participantGraceMs,
-      () => this.#apply(session, { type: "expire", member }));
+    seat.cancelGrace = this.#clock.after(this.#limits.participantGraceMs, () => {
+      seat.cancelGrace = undefined;
+      this.#apply(session, { type: "expire", member });
+    });
+  }
+
+  /** Follows the room into its status, with the timers that belong to it. */
+  #moved(session: Session): void {
+    session.cancelWait();
+    session.cancelWait = () => {};
+    if (session.state.status !== "active") return this.#wait(session);
+    this.#endTransfer(session);
+    // After an outage everyone gets the full time. Otherwise only those whose time had not started or had run out.
+    for (const [id, link] of session.state.participants) {
+      if (link === "disconnected" && (session.outage || !session.seats.get(id)!.cancelGrace)) this.#startGrace(session, id);
+    }
+    session.outage = false;
+  }
+
+  #wait(session: Session): void {
+    const { status } = session.state;
+    // Never extended by a host that came back without getting ready.
+    if (status === "suspended") session.cancelWait = this.#clock.after(Math.max(0, session.deadline! - this.#clock.now()), () => this.#apply(session, { type: "expire", member: HOST }));
+    if (status === "restoring") session.cancelWait = this.#clock.after(this.#limits.restoreMs, () => this.#apply(session, { type: "stalled" }));
+  }
+
+  #endTransfer(session: Session): void {
+    session.transfer?.cancel();
+    session.transfer = undefined;
   }
 
   #receive(session: Session, member: string, connection: Connection, text: string | null): void {
@@ -326,8 +584,12 @@ export class Relay {
     const seat = session.seats.get(member)!;
     // Any frame proves that the welcome arrived, and with it the newest secret.
     if (seat.secrets.length > 1) {
-      this.#keepSecrets(session, member, seat.secrets.slice(-1));
-      if (seat.ticket !== undefined) this.#redeem(seat.ticket);
+      const secrets = seat.secrets.slice(-1);
+      // If this fails the older secret stays good for longer, which harms nobody.
+      if (this.#attempt(session, (tx) => tx.member({ id: member, secrets, groups: session.state.groups.get(member) ?? [] }))) {
+        this.#keepSecrets(session, member, secrets);
+        if (seat.ticket !== undefined) this.#redeem(seat.ticket);
+      } else if (session.state.status === "ended") return;
     }
     this.#dispatch(session, member, socket, seat, text, at);
     this.#delay.record(this.#clock.now() - at);
@@ -348,6 +610,8 @@ export class Relay {
     const frame = checked.value;
     if (frame.op === "hello") return reply(errorFrame("FORBIDDEN"));
     if (frame.op === "ping") return reply({ v: 1, op: "pong", t1: frame.t1, t2: at, t3: this.#clock.now() });
+    if (isCollection(frame)) return reply(this.#collect(session, member, frame));
+    if (isKept(frame)) return reply(member === HOST ? this.#keep(session, frame) : errorFrame("FORBIDDEN", requestId));
     if (frame.op === "timing") {
       if (member !== HOST) return reply(errorFrame("FORBIDDEN", requestId));
       const members = [...session.seats].flatMap(([id, { socket }]) => {
@@ -357,7 +621,7 @@ export class Relay {
       return reply({ v: 1, op: "timing", requestId: frame.requestId, members });
     }
     if (frame.op === "mark" && session.marks.size >= MARKS) return reply(errorFrame("RATE_LIMITED", requestId));
-    if (frame.op === "send" && member !== HOST && session.state.status === "suspended") this.#counts.hostAway++;
+    if (frame.op === "send" && member !== HOST && session.state.status !== "active") this.#counts.hostAway++;
 
     const measured = member === HOST ? undefined : probe.measure(at);
     this.#apply(session, {
@@ -365,6 +629,60 @@ export class Relay {
       // Half the round trip, which could all have been spent in either direction.
       ...(measured ? { delay: { ms: measured.rttMs / 2, uncertaintyMs: measured.rttMs / 2 + measured.jitterMs } } : {}),
     });
+  }
+
+  #collect(session: Session, member: string, frame: CollectionFrame): ServerFrame {
+    let answer: ServerFrame = errorFrame("NOT_SAVED", frame.requestId);
+    this.#guard(session, () => void (answer = session.collections.handle(member, frame)));
+    return answer;
+  }
+
+  /** The host's durable operations. An `ack` is sent only after the commit. */
+  #keep(session: Session, frame: KeptFrame): ServerFrame {
+    const { requestId } = frame;
+    const { state } = session;
+    if (frame.op === "load") {
+      const saved = this.#store.snapshot(state.session, frame.kind);
+      return { v: 1, op: "snapshot", requestId, snapshot: saved ? { ...infoOf(saved), data: JSON.parse(saved.data) } : null };
+    }
+    if (frame.op === "recovery") {
+      const credential = frame.action === "issue" ? this.#ids.recovery() : undefined;
+      const recovery = credential === undefined ? null : this.#ids.digest(credential);
+      if (!this.#attempt(session, (tx) => tx.room({ recovery }))) return errorFrame("NOT_SAVED", requestId);
+      session.recovery = recovery;
+      return credential === undefined ? { v: 1, op: "ack", requestId } : { v: 1, op: "credential", requestId, credential };
+    }
+    const { op, schema, data } = frame;
+    const revision = frame.revision + 1;
+    const online = [...state.participants].flatMap(([id, link]) => (op === "state" && link === "online" ? [id] : []));
+    const text = JSON.stringify({ v: 1, op: "state", revision, data } satisfies ServerFrame);
+    if (!this.#afford(session, text, online.length)) return errorFrame("RATE_LIMITED", requestId);
+    let current = false;
+    const record: SnapshotRecord = { revision, generation: state.generation, schema, savedAt: this.#clock.wall(), data: JSON.stringify(data) };
+    if (!this.#attempt(session, (tx) => (current = tx.snapshot(op, frame.revision, record)))) return errorFrame("NOT_SAVED", requestId);
+    if (!current) return errorFrame("CONFLICT", requestId);
+    for (const id of online) session.seats.get(id)?.socket?.connection.send(text);
+    return { v: 1, op: "ack", requestId, revision };
+  }
+
+  #approve(session: Session): string {
+    this.#endTransfer(session);
+    const credential = this.#ids.recovery();
+    session.transfer = { proof: this.#ids.digest(credential), cancel: this.#clock.after(this.#limits.transferMs, () => void (session.transfer = undefined)) };
+    return credential;
+  }
+
+  #afford(session: Session, text: string, recipients: number): boolean {
+    if (recipients === 0 || session.egress.take(byteLength(text) * recipients)) return true;
+    this.#counts.egressLimited++;
+    return false;
+  }
+
+  /** Serializes once, however many recipients there are. */
+  #send(session: Session, to: readonly string[], frame: ServerFrame): void {
+    if (to.length === 0) return;
+    const text = JSON.stringify(frame);
+    for (const id of to) session.seats.get(id)?.socket?.connection.send(text);
   }
 
   /** Inputs are stamped as they are dispatched, so once the clock is past the deadline no earlier stamp can follow. */
@@ -379,19 +697,29 @@ export class Relay {
   }
 
   #apply(session: Session, event: RoomEvent): Step {
-    const result = step(session.state, event);
-    session.state = result.state;
+    const before = session.state;
+    const result = step(before, event);
+    const { state } = result;
+    const requestId = event.type === "frame" ? event.frame.requestId : undefined;
+    const deadline = state.status === "active" ? null : before.status === "active" ? this.#clock.now() + this.#limits.hostGraceMs : session.deadline;
+    // A host is told that a kick or a change of groups failed. Anything else happens whether or not it can be saved.
+    if (!this.#save(session, state, deadline) && event.type === "frame" && (event.frame.op === "kick" || event.frame.op === "group")) {
+      this.#send(session, [event.member], errorFrame("NOT_SAVED", requestId));
+      return { state: session.state, effects: [], error: "NOT_SAVED" };
+    }
+    if (session.state.status === "ended") return { state: session.state, effects: [], error: "CLOSED" }; // Lost to another process.
+    session.state = state;
+    session.deadline = deadline;
+    // A new host device gets its own time to restore, even if the room was already waiting for one.
+    const handedOver = state.generation !== before.generation;
+    if ((state.status !== before.status || handedOver) && state.status !== "ended") this.#moved(session);
     for (const effect of result.effects) {
       if (effect.type === "send") {
-        const text = JSON.stringify(effect.frame); // Once, however many recipients there are.
+        const { frame, to } = effect;
         // A host's message changes no state, so it can still be refused here, where its true cost is known.
-        if (effect.frame.op === "message" && effect.frame.from === HOST && !session.egress.take(byteLength(text) * effect.to.length)) {
-          this.#counts.egressLimited++;
-          const requestId = event.type === "frame" ? event.frame.requestId : undefined;
-          session.seats.get(HOST)?.socket?.connection.send(JSON.stringify(errorFrame("RATE_LIMITED", requestId)));
-          continue;
-        }
-        for (const id of effect.to) session.seats.get(id)?.socket?.connection.send(text);
+        if (frame.op === "message" && frame.from === HOST && !this.#afford(session, JSON.stringify(frame), to.length)) {
+          this.#send(session, [HOST], errorFrame("RATE_LIMITED", requestId));
+        } else this.#send(session, to, frame);
       } else if (effect.type === "mark") {
         this.#mark(session, effect.requestId, effect.deadline);
       } else if (effect.type === "drop") {
@@ -400,7 +728,27 @@ export class Relay {
         this.#end(session, effect.code);
       }
     }
+    if (event.type === "frame" && event.frame.op === "transfer" && event.member === HOST) {
+      this.#send(session, [HOST], { v: 1, op: "credential", requestId: event.frame.requestId, credential: this.#approve(session) });
+    }
+    if (event.type === "frame" && event.frame.op === "group") session.collections.regrouped(event.frame.member, before);
     return result;
+  }
+
+  /** Commits what a step changed that has to outlive this process. False if it could not. */
+  #save(session: Session, after: RoomState, deadline: number | null): boolean {
+    const before = session.state;
+    if (before.status === "pending" || after.status === "ended") return true; // Not stored yet, or about to be removed.
+    const gone = before.participants === after.participants ? []
+      : [...before.participants].flatMap(([id, seat]) => (seat === "reserved" || after.participants.has(id) ? [] : [id]));
+    const regrouped = before.groups === after.groups ? [] : [...after.participants.keys()].filter((id) => before.groups.get(id) !== after.groups.get(id));
+    if (gone.length + regrouped.length === 0 && deadline === session.deadline) return true;
+    // An adoption has already been committed when the room hears of it.
+    return this.#guard(session, () => this.#store.write(authorityOf(after), (tx) => {
+      for (const id of gone) tx.removeMember(id);
+      for (const id of regrouped) tx.member({ id, secrets: session.seats.get(id)!.secrets, groups: after.groups.get(id) ?? [] });
+      if (deadline !== session.deadline) tx.room({ deadline: deadline === null ? null : this.#wall(deadline) });
+    }));
   }
 
   /** The member is gone for good, with everything that could bring it back. */
@@ -418,16 +766,40 @@ export class Relay {
   }
 
   #end(session: Session, code: ErrorCode): void {
+    this.#guard(session, () => this.#store.remove(session.state.session));
+    this.#forget(session);
+    for (const member of [...session.seats.keys()]) this.#drop(session, member, code);
+  }
+
+  /** Lets go of a room that lives on in the store. Clients see a lost connection and come back, here or elsewhere. */
+  #abandon(session: Session): void {
+    this.#forget(session);
+    for (const member of [...session.seats.keys()]) {
+      const connection = session.seats.get(member)!.socket?.connection;
+      connection?.close(RESTART_CODE, "");
+      this.#drop(session, member);
+    }
+  }
+
+  #forget(session: Session): void {
     this.#sessions.delete(session.state.session);
     // Only this session's own entry: the code may already belong to a newer room.
     const slot = key(session.app, session.code);
     if (this.#codes.get(slot) === session) this.#codes.delete(slot);
     session.state = { ...session.state, status: "ended" };
-    for (const member of [...session.seats.keys()]) this.#drop(session, member, code);
+    session.cancelWait();
+    session.collections.dispose();
+    this.#endTransfer(session);
+    for (const ticket of session.claims) this.#redeem(ticket);
   }
 }
 
 const key = (app: string, code: string): string => `${app}:${code}`;
+const authorityOf = ({ session, epoch, generation }: RoomState) => ({ session, epoch, generation });
+const infoOf = ({ revision, generation, schema, savedAt }: SnapshotRecord) => ({ revision, generation, schema, savedAt });
+type KeptFrame = Extract<ClientFrame, { op: "checkpoint" | "state" | "load" | "recovery" }>;
+const isKept = (frame: ClientFrame): frame is KeptFrame => ["checkpoint", "state", "load", "recovery"].includes(frame.op);
+const isCollection = (frame: ClientFrame): frame is CollectionFrame => frame.op.startsWith("collection.");
 const requestIdOf = (frame: ClientFrame): string | undefined => ("requestId" in frame ? frame.requestId : undefined);
 
 function farewell(connection: Connection, code: ErrorCode): void {

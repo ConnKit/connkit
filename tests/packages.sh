@@ -9,7 +9,7 @@ for package in packages/protocol packages/sdk apps/local; do
   (cd "$package" && pnpm pack --pack-destination "$work" >/dev/null)
 done
 cd "$work"
-if grep -l '"@connkit/core"' <(tar -xOzf connkit-server-*.tgz package/dist/cli.js); then
+if grep -l '"@connkit/core"' <(tar -xOzf connkit-server-*.tgz package/dist); then
   echo "the server package imports the private core" >&2; exit 1
 fi
 cat > package.json <<JSON

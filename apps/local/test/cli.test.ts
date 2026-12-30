@@ -32,7 +32,8 @@ test("bad arguments explain themselves and exit 1", async () => {
   for (const [args, message] of [
     [[], /Expected: connkit serve/], [["serve"], /Expected/], [["serve", "/nonexistent-folder"], /Not a folder/],
     [["serve", ".", "--port", "99999"], /Not a port/], [["serve", ".", "--address", "10.0.0.1"], /--lan/],
-    [["serve", ".", "--lan", "--address", "nope"], /Not an IPv4/], [["serve", ".", "--bogus"], /--bogus/],
+    [["serve", ".", "--lan", "--address", "no/pe"], /Not an IPv4/], [["serve", ".", "--cert", "x"], /belong together/],
+    [["serve", ".", "--cert", "/none", "--key", "/none"], /Cannot read/], [["serve", ".", "--data", "/nonexistent-folder/x.db"], /Cannot keep rooms/], [["serve", ".", "--bogus"], /--bogus/],
   ] as const) {
     const { code, err } = await run(...args);
     assert.equal(code, 1);

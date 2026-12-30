@@ -14,6 +14,10 @@ export class FakeClock implements Clock {
     return this.#now;
   }
 
+  wall(): number {
+    return 1_000_000_000 + this.#now;
+  }
+
   after(ms: number, fn: () => void): () => void {
     const id = ++this.#order;
     this.#timers.set(id, { at: this.#now + ms, fn });
@@ -55,5 +59,8 @@ export function sequentialIds(codes: string[] = []): Ids {
     return () => `${prefix}${++n}`;
   };
   const code = next("CODE");
-  return { session: next("s"), ticket: next("ticket-"), resume: next("resume-"), clockEpoch: next("c"), code: () => codes.shift() ?? code() };
+  return {
+    session: next("s"), ticket: next("ticket-"), resume: next("resume-"), clockEpoch: next("c"), code: () => codes.shift() ?? code(),
+    collection: next("col"), recovery: next("RECOVERY"), digest: (secret) => `#${secret}`,
+  };
 }
