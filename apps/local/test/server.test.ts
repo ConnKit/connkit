@@ -29,11 +29,15 @@ async function serve(t: TestContext, options: Partial<ServerOptions> = {}) {
   };
   const enter = async (code?: string) => {
     const { body } = await post(`/v1/apps/quiz/${code ? "joins" : "rooms"}`, code ? { code } : {});
+    return greet(body);
+  };
+  const greet = async (body: { ticket: string; code?: string }) => {
     const peer = dial();
     await peer.open;
     peer.socket.send(JSON.stringify({ v: 1, op: "hello", ticket: body.ticket }));
     while (!peer.frames.length) await sleep(1);
-    return { ...peer, code: body.code as string };
+    const { session, resume } = peer.frames[0];
+    return { ...peer, code: body.code as string, again: async () => greet((await post(`/v1/sessions/${session}/resume`, { credential: resume })).body) };
   };
   return { server, origin, post, dial, enter };
 }
@@ -58,6 +62,11 @@ test("discovery validates requests", async (t) => {
   assert.deepEqual(await status("/v1/apps/quiz/rooms", { pad: "x".repeat(5000) }), [413, "TOO_LARGE"]);
   assert.deepEqual(await status("/v1/apps/Quiz/rooms"), [404, "NOT_FOUND"]);
   assert.deepEqual(await status("/v1/other"), [404, "NOT_FOUND"]);
+  const resume = `/v1/sessions/${created.body.sessionId}/resume`;
+  assert.deepEqual(await status(resume, {}), [400, "MALFORMED"]);
+  assert.deepEqual(await status(resume, { credential: created.body.ticket }), [401, "INVALID_CREDENTIAL"]);
+  assert.deepEqual(await status("/v1/sessions/unknown/resume", { credential: "x" }), [410, "EXPIRED"]);
+  assert.deepEqual(await status("/v1/sessions/a%2Fb/resume", { credential: "x" }), [404, "NOT_FOUND"]);
   assert.equal((await fetch(`${origin}/v1/apps/quiz/rooms`)).status, 405);
 });
 
@@ -144,7 +153,7 @@ test("a client that stops reading is cut off, others keep working and memory is 
   slow.socket.pause();
   const frame = JSON.stringify({ v: 1, op: "send", to: "all", event: "x", data: "x".repeat(16_000) });
   let peak = 0;
-  const departed = () => host.frames.some((sent) => sent.op === "presence" && sent.state === "departed");
+  const departed = () => host.frames.some((sent) => sent.op === "presence" && sent.state === "disconnected");
   let sent = 0;
   for (; sent < 5_000 && !departed(); sent++) {
     host.socket.send(frame);
@@ -156,7 +165,33 @@ test("a client that stops reading is cut off, others keep working and memory is 
   while (good.frames.length < sent + 1) await sleep(5);
   assert.equal(good.socket.readyState, WebSocket.OPEN);
   assert.equal(server.queuedBytes(), 0);
+  const { queue } = server.metrics();
+  assert.deepEqual([queue.bytes, queue.dropped, queue.peakSocketBytes <= 128 * 1024], [0, { size: 1, age: 0, total: 0 }, true]);
   slow.socket.terminate();
+});
+
+test("a slow client that keeps coming back never holds more than one queue", async (t) => {
+  const socketBytes = 256 * 1024;
+  const { server, enter } = await serve(t, { queues: { socketBytes }, limits: { hostRate: { perSecond: 1e6, burst: 1e6 }, egressRate: { perSecond: 1e9, burst: 1e9 } } });
+  const host = await enter();
+  let slow = await enter(host.code);
+  const frame = JSON.stringify({ v: 1, op: "send", to: "all", event: "x", data: "x".repeat(16_000) });
+  const dropped = () => server.metrics().queue.dropped.size;
+  for (let round = 1; round <= 5; round++) {
+    slow.socket.pause();
+    for (let sent = 0; dropped() < round; sent++) {
+      assert.ok(sent < 5_000, "never dropped");
+      host.socket.send(frame);
+      if (sent % 10 === 0) await sleep(1);
+    }
+    const next = await slow.again();
+    slow.socket.terminate();
+    slow = next;
+  }
+  await sleep(50);
+  const { queue, resumes, sockets } = server.metrics();
+  assert.deepEqual([queue.bytes, resumes, sockets], [0, 5, 2]);
+  assert.ok(queue.peakBytes <= socketBytes, `peak ${queue.peakBytes}`);
 });
 
 test("a queue that stops draining is cut off by age, even when nothing more is sent", async (t) => {
@@ -165,7 +200,7 @@ test("a queue that stops draining is cut off by age, even when nothing more is s
   const slow = await enter(host.code);
   slow.socket.pause();
   const frame = JSON.stringify({ v: 1, op: "send", to: "all", event: "x", data: "x".repeat(16_000) });
-  const departed = () => host.frames.some((sent) => sent.op === "presence" && sent.state === "departed");
+  const departed = () => host.frames.some((sent) => sent.op === "presence" && sent.state === "disconnected");
   // Linux grows both socket buffers to about 10 MB in total, so queue more than it could ever absorb.
   for (let i = 0; i < 2_500; i++) host.socket.send(frame);
   while (server.queuedBytes() < 12 * 2 ** 20) {
@@ -176,6 +211,7 @@ test("a queue that stops draining is cut off by age, even when nothing more is s
   while (!departed()) await sleep(10);
   assert.ok(performance.now() - started < 4_000);
   assert.equal(server.queuedBytes(), 0);
+  assert.equal(server.metrics().queue.dropped.age, 1);
   slow.socket.terminate();
 });
 
@@ -188,8 +224,28 @@ test("no seat is promised that has no socket left for it", async (t) => {
   assert.deepEqual([refused.status, refused.body.code, server.relay.stats.tickets], [503, "FULL", 1]);
   other.socket.close();
   await other.closed;
-  while (server.relay.stats.rooms > 1) await sleep(1);
+  while (server.metrics().sockets > 1) await sleep(1);
   assert.equal((await post("/v1/apps/quiz/joins", { code: host.code })).status, 200);
+});
+
+test("a member can return even when no seat is left for newcomers, and heartbeats need no page", async (t) => {
+  const { server, post, enter } = await serve(t, { sockets: 3, limits: { heartbeatMs: 20, silenceMs: 200 } });
+  const host = await enter();
+  const player = await enter(host.code);
+  const idle = await enter(host.code);
+  assert.equal((await post("/v1/apps/quiz/joins", { code: host.code })).body.code, "FULL");
+  player.socket.close();
+  await player.closed;
+  while (server.metrics().sockets > 2) await sleep(1);
+  const back = await player.again();
+  assert.equal(back.frames[0].id, "p1");
+
+  idle.socket.pause(); // Stops answering, as a phone out of range does.
+  while (server.metrics().silent === 0) await sleep(10);
+  await sleep(300);
+  assert.deepEqual([server.metrics().silent, server.metrics().timing], [1, { ...server.metrics().timing, sockets: 2, measured: 2 }]);
+  assert.deepEqual(host.frames.at(-1), { v: 1, op: "presence", member: "p2", state: "disconnected" });
+  idle.socket.terminate();
 });
 
 test("a request still arriving during shutdown leaves nothing behind", async () => {
