@@ -1,0 +1,16 @@
+{
+  "name": "@connkit/protocol",
+  "version": "0.0.0",
+  "private": true,
+  "description": "ConnKit v1 wire format: validators, error registry and language-neutral fixtures",
+  "type": "module",
+  "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" }, "./fixtures/*": "./fixtures/*" },
+  "files": ["dist", "fixtures"],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test --test-timeout=20000 --test-force-exit test/*.test.ts"
+  },
+
+  "devDependencies": { "@types/node": "catalog:", "typescript": "catalog:" }
+}
