@@ -1,6 +1,6 @@
 import {
   byteLength, dataBytes, isErrorCode, LIMITS, parseServerFrame,
-  type Ack, type ClientFrame, type Json, type Marked, type Role, type ServerFrame, type Target, type Timing, type Welcome,
+  type ClientFrame, type Json, type Reply, type Role, type ServerFrame, type Target, type Welcome,
 } from "@connkit/protocol";
 import { RelayClock } from "./clock.ts";
 import { ConnKitError, type ErrorCode, type ErrorDetails, type Messages } from "./errors.ts";
@@ -31,11 +31,17 @@ const FROZEN_MS = 1_000;
 /** Unsent bytes at which `send` reports BACKPRESSURE instead of growing the browser's queue. */
 const MAX_BUFFERED = 256 * 1024;
 /** Nothing the client could retry changes these. */
-const TERMINAL: ReadonlySet<ErrorCode> = new Set(["CLOSED", "EXPIRED", "KICKED", "REPLACED", "INVALID_CREDENTIAL", "VERSION_UNSUPPORTED", "NOT_FOUND"]);
+const TERMINAL: ReadonlySet<ErrorCode> = new Set(["CLOSED", "EXPIRED", "KICKED", "REPLACED", "STALE_HOST", "INVALID_CREDENTIAL", "VERSION_UNSUPPORTED", "NOT_FOUND"]);
 
-type Reply = Ack | Marked | Timing;
+type Unnumbered<F> = F extends unknown ? Omit<F, "v" | "requestId"> : never;
+/** A frame that gets a reply, before it has a request ID. */
+export type Request = Unnumbered<Extract<ClientFrame, { requestId: string }>>;
+/** Attempts at a request that gets no answer on a connection that seems to work. */
+const INSIST_ATTEMPTS = 3;
 type Pending = { resolve: (reply: Reply) => void; reject: (error: ConnKitError) => void; cancel: () => void };
 export type Handlers = {
+  /** Before anything else, on the first task after the application got the room. */
+  begin?: () => void;
   /** A `welcome` is passed on when it follows a reconnect. */
   frame: (frame: Exclude<ServerFrame, Reply | { op: "pong" }>) => void;
   state: (state: "online" | "reconnecting") => void;
@@ -61,11 +67,15 @@ export class Session {
   readonly #stopWaking: () => void;
   #welcome: Welcome | undefined;
   #state: ConnectionState = "reconnecting";
+  /** Why there is no connection to make a request on. */
+  #reason: ErrorCode = "DISCONNECTED";
   #socket: WebSocket | undefined;
   #requests = 0;
   #reconnects = 0;
   #handlers: Handlers | undefined;
   #backlog: (() => void)[] | undefined = [];
+  /** Requests waiting for the next connection. */
+  readonly #waiting = new Set<{ resolve: () => void; reject: (error: ConnKitError) => void }>();
   /** Requested by the application while there was no socket to say it on. */
   #farewell: "leave" | "close" | undefined;
   #farewellAttempts = 0;
@@ -118,6 +128,7 @@ export class Session {
   /** Frames already received are delivered on the next task, after the caller had a chance to add listeners. */
   start(handlers: Handlers): void {
     this.#handlers = handlers;
+    this.#backlog!.unshift(() => this.#handlers?.begin?.());
     this.#platform.after(0, () => {
       const backlog = this.#backlog!;
       for (let deliver; (deliver = backlog.shift()); ) deliver();
@@ -142,14 +153,28 @@ export class Session {
   }
 
   /** Resolves with the relay's answer, which may take `waitMs` longer than usual. Fails if the connection is lost first. */
-  request(body: { op: "kick"; member: string } | { op: "mark"; clockEpoch: string; deadline: number } | { op: "timing" }, waitMs = 0): Promise<Reply> {
-    if (this.#state !== "online") return Promise.reject(this.error("DISCONNECTED"));
+  request(body: Request, waitMs = 0): Promise<Reply> {
+    if (this.#state !== "online") return Promise.reject(this.error(this.#reason));
     const requestId = `r${++this.#requests}`;
     return new Promise((resolve, reject) => {
       const cancel = this.#platform.after(waitMs + TIMEOUT_MS, () => this.#settle(requestId)?.reject(this.error("UNREACHABLE")));
       this.#pending.set(requestId, { resolve, reject, cancel });
-      this.#transmit({ v: 1, requestId, ...body });
+      this.#transmit({ v: 1, requestId, ...body } as ClientFrame);
     });
+  }
+
+  /** The same for a request that is safe to repeat. Tries again whenever the connection is back, until the session ends. */
+  async insist(body: Request): Promise<Reply> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await this.request(body);
+      } catch (error) {
+        const { code } = error as ConnKitError;
+        const lost = code === "DISCONNECTED" && this.#state !== "closed";
+        if (!lost && !(code === "UNREACHABLE" && attempt < INSIST_ATTEMPTS)) throw error;
+        if (this.#state === "reconnecting") await new Promise<void>((resolve, reject) => void this.#waiting.add({ resolve, reject }));
+      }
+    }
   }
 
   /** Ends the session from this side. Nothing is delivered afterwards. */
@@ -227,6 +252,8 @@ export class Session {
     this.#reconnects++;
     this.#deliver(() => this.#handlers?.frame(welcome));
     this.#deliver(() => this.#handlers?.state("online"));
+    for (const { resolve } of this.#waiting) resolve();
+    this.#waiting.clear();
   }
 
   /** Lets go of the socket, whatever state it is in. Nothing it still delivers is heard. */
@@ -322,11 +349,14 @@ export class Session {
   #stop(code: ErrorCode): void {
     if (this.#state === "closed") return;
     this.#state = "closed";
+    this.#reason = code;
     this.#cancelPing();
     this.#cancelWatch();
     this.#stopWaking();
     this.clock.stop();
     this.#rejectAll(code);
+    for (const { reject } of this.#waiting) reject(this.error(code));
+    this.#waiting.clear();
     this.#options.remember(undefined);
   }
 
@@ -410,11 +440,18 @@ export class Session {
       case "ack":
       case "marked":
       case "timing":
+      case "snapshot":
+      case "credential":
+      case "collection":
+      case "collections":
+      case "page":
+      case "receipt":
         // In line with other frames: a marker promises that the application has seen every input before it.
         return this.#deliver(() => this.#settle(frame.requestId)?.resolve(frame));
       case "error": {
         const pending = frame.requestId === undefined ? undefined : this.#settle(frame.requestId);
         if (pending) return pending.reject(this.error(frame.code, { retryable: frame.retryable }));
+        if (frame.requestId !== undefined) return; // The answer to a request that was given up.
         if (TERMINAL.has(frame.code) && frame.code !== "NOT_FOUND") return this.#fail(frame.code);
         break;
       }
@@ -425,6 +462,9 @@ export class Session {
         if (!isHost) return this.#fail("INVALID_DATA");
         break;
       case "hostStatus":
+      case "state":
+      case "collection.opened":
+      case "collection.revoked":
         if (isHost) return this.#fail("INVALID_DATA");
         break;
       case "welcome":

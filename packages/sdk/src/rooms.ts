@@ -1,11 +1,25 @@
-import type { Link, Marked, Message, Timing } from "@connkit/protocol";
+import {
+  dataBytes, LIMITS,
+  type Ack, type CollectionList, type CollectionReply, type Credential, type Json, type Link, type Loaded, type Marked, type Message,
+  type OpenCollection, type SnapshotKind, type Timing, type Welcome,
+} from "@connkit/protocol";
 import type { Clock } from "./clock.ts";
+import { manage, Question, type Box, type BoxSettings, type Poll, type PollSettings } from "./collections.ts";
 import { Emitter, type Unsubscribe } from "./emitter.ts";
 import type { ConnKitError } from "./errors.ts";
-import type { ConnectionState, Handlers, SendResult, Session } from "./session.ts";
+import { nonce } from "./nonce.ts";
+import type { ConnectionState, Handlers, Request, SendResult, Session } from "./session.ts";
 
-/** Events an application exchanges. `input` goes from players to the host, `output` from the host to players. */
-export type AppEvents = { input: object; output: object };
+/**
+ * What an application exchanges. `input` events go from players to the host, `output` from the host to players.
+ * `state` is public: every player has the latest one. `checkpoint` is what a host saves for itself or a successor.
+ */
+export type AppEvents = { input: object; output: object; state?: unknown; checkpoint?: unknown };
+export type StateOf<A> = A extends { state: infer S } ? S : unknown;
+export type CheckpointOf<A> = A extends { checkpoint: infer C } ? C : unknown;
+type Unkeyed<R> = R extends unknown ? Omit<R, "op" | "key"> : never;
+/** The data itself, or never if JSON would change it. */
+type Plain<T> = [T] extends [JsonSafe<T>] ? T : never;
 export type Name<E> = keyof E & string;
 /** T, with anything JSON would drop or change replaced by never. */
 type JsonSafe<T> = unknown extends T ? T
@@ -22,6 +36,20 @@ export type Validator<T> = (data: unknown) => T;
 export type Validators<A extends AppEvents> = {
   input?: { [K in Name<A["input"]>]?: Validator<A["input"][K]> };
   output?: { [K in Name<A["output"]>]?: Validator<A["output"][K]> };
+  state?: Validator<StateOf<A>>;
+};
+export type CheckpointOptions<A extends AppEvents> = {
+  /** Version of the format in which this page saves. Raise it when older pages could not read it any more. */
+  schema: number;
+  /** Turns what was saved under any schema into the current format, or throws. Without it only the same schema is accepted. */
+  read?(data: unknown, schema: number): CheckpointOf<A>;
+};
+export type Checkpoint<A extends AppEvents> = {
+  readonly data: CheckpointOf<A>;
+  readonly revision: number;
+  readonly schema: number;
+  /** Wall-clock milliseconds of the relay. */
+  readonly savedAt: number;
 };
 
 /** Relay clock and order for one input. `seq` increases across every player in the room. */
@@ -51,13 +79,17 @@ abstract class Room {
     this.#validators = validators as Table;
   }
 
-  protected begin(receive: Handlers["frame"]): void {
+  protected begin(receive: Handlers["frame"], hooks: { begin?: () => void; online?: () => void } = {}): void {
     this.session.start({
+      begin: () => hooks.begin?.(),
       frame: (frame) => {
         if (frame.op === "error") this.system.emit("error", this.session.error(frame.code, { retryable: frame.retryable }));
         else receive(frame);
       },
-      state: (state) => this.system.emit("connection", state),
+      state: (state) => {
+        this.system.emit("connection", state);
+        if (state === "online") hooks.online?.();
+      },
       close: (error) => {
         this.system.emit("close", error);
         this.dispose();
@@ -125,11 +157,18 @@ export class Player<A extends AppEvents = AppEvents> {
   readonly id: string;
   readonly #session: Session;
   readonly #state: () => Link | undefined;
+  readonly #groups: () => readonly string[];
 
-  constructor(id: string, session: Session, state: () => Link | undefined) {
+  constructor(id: string, session: Session, state: () => Link | undefined, groups: () => readonly string[]) {
     this.id = id;
     this.#session = session;
     this.#state = state;
+    this.#groups = groups;
+  }
+
+  /** The groups this player is in, as the relay last confirmed. */
+  get groups(): readonly string[] {
+    return this.#groups();
   }
 
   /** False while they are reconnecting, and after they left. */
@@ -152,12 +191,26 @@ export class HostRoom<A extends AppEvents = AppEvents> extends Room {
   readonly code: string;
   readonly #players = new Map<string, Player<A>>();
   readonly #links = new Map<string, Link>();
+  readonly #groups = new Map<string, readonly string[]>();
   readonly #joinUrl: (path: string) => string;
+  readonly #options: CheckpointOptions<A>;
+  /** Stored revisions, or undefined after a write whose outcome is unknown. */
+  readonly #revisions: Record<SnapshotKind, number | undefined> = { checkpoint: 0, state: 0 };
+  /** Writes of one kind go one after the other, because each has to state the revision before it. */
+  readonly #writes: Record<SnapshotKind, Promise<unknown>> = { checkpoint: Promise.resolve(), state: Promise.resolve() };
+  #state: StateOf<A> | undefined;
+  /** Whether this page knows the state of the event, and whether it has said so. */
+  #restored: boolean;
+  #ready: boolean;
 
-  constructor(session: Session, code: string, joinUrl: (path: string) => string, validators?: object) {
+  constructor(session: Session, code: string, joinUrl: (path: string) => string, validators?: object, options: CheckpointOptions<A> = { schema: 0 }) {
     super(session, validators);
     this.code = code;
     this.#joinUrl = joinUrl;
+    this.#options = options;
+    this.#restored = this.#ready = session.welcome.status === "active";
+    this.#learn(session.welcome);
+    this.#state = session.welcome.state?.data as StateOf<A> | undefined;
     for (const { member, state } of session.welcome.roster ?? []) this.#add(member, state);
     this.begin((frame) => {
       if (frame.op === "message") {
@@ -172,16 +225,29 @@ export class HostRoom<A extends AppEvents = AppEvents> extends Room {
         else this.#presence(frame.member, frame.state);
       } else if (frame.op === "welcome") {
         // Catches up with everything that happened while this host was away.
+        this.#learn(frame);
         const roster = frame.roster ?? [];
         const present = new Set(roster.map(({ member }) => member));
         for (const id of [...this.#players.keys()]) if (!present.has(id)) this.#remove(id);
         for (const { member, state } of roster) if (this.#links.get(member) !== state) this.#presence(member, state);
-      }
+      } else if (frame.op === "collection.closed") this.system.emit("collection", frame.collection);
+    }, {
+      // This page has its memory, so once the application has sent what players missed, the event goes on.
+      online: () => void (this.#ready && this.session.request({ op: "ready" }).catch((error: ConnKitError) => {
+        if (this.connected) this.system.emit("error", error);
+      })),
     });
   }
 
+  #learn({ roster = [], checkpoint, state }: Welcome): void {
+    this.#revisions.checkpoint = checkpoint?.revision ?? 0;
+    this.#revisions.state = state?.revision ?? 0;
+    this.#groups.clear();
+    for (const { member, groups = [] } of roster) this.#groups.set(member, groups);
+  }
+
   #add(id: string, state: Link): Player<A> {
-    const player = new Player<A>(id, this.session, () => this.#links.get(id));
+    const player = new Player<A>(id, this.session, () => this.#links.get(id), () => this.#groups.get(id) ?? []);
     this.#players.set(id, player);
     this.#links.set(id, state);
     return player;
@@ -198,6 +264,7 @@ export class HostRoom<A extends AppEvents = AppEvents> extends Room {
     const player = this.#players.get(id);
     this.#players.delete(id);
     this.#links.delete(id);
+    this.#groups.delete(id);
     if (player) this.system.emit("leave", player);
   }
 
@@ -249,6 +316,170 @@ export class HostRoom<A extends AppEvents = AppEvents> extends Room {
     return new Map(members.map(({ member, rttMs, jitterMs, ageMs }) => [member, { rttMs, jitterMs, ageMs }]));
   }
 
+  // Groups.
+
+  /** Resolves once the relay has added the player. They stay in the group while they reconnect, and until they leave the room. */
+  async addToGroup(group: string, player: Player<A>): Promise<void> {
+    await this.#regroup("add", group, player);
+  }
+  /** Resolves once nothing sent to the group from now on can reach the player. */
+  async removeFromGroup(group: string, player: Player<A>): Promise<void> {
+    await this.#regroup("remove", group, player);
+  }
+  async #regroup(action: "add" | "remove", group: string, { id }: Player<A>): Promise<void> {
+    await this.session.insist({ op: "group", action, group, member: id });
+    const others = (this.#groups.get(id) ?? []).filter((name) => name !== group);
+    if (this.#links.has(id)) this.#groups.set(id, action === "add" ? [...others, group] : others);
+  }
+  /** Everyone whom the relay has in this group when the message arrives there. */
+  group(name: string): { send(...args: SendArgs<A["output"]>): SendResult } {
+    return { send: (...[event, data]) => this.session.send(event, data, { group: name }) };
+  }
+  /** For replies to a member that is known only by its ID, such as the author of an answer. */
+  sendTo(memberId: string, ...[event, data]: SendArgs<A["output"]>): SendResult {
+    return this.session.send(event, data, { member: memberId }, this.#links.get(memberId) !== "online");
+  }
+
+  // Saved state and other hosts.
+
+  /**
+   * What a resolved `checkpoint`, `setState` or submitted answer survives. With "disk", a restart of the relay. With
+   * "memory", the loss of this device, but not of the relay.
+   */
+  get durability(): "memory" | "disk" {
+    return this.session.welcome.durability!;
+  }
+
+  /** `restoring` until a page that took over or was reloaded calls `ready`, and during a transfer. Players wait meanwhile. */
+  get status(): "active" | "restoring" {
+    return this.#ready ? "active" : "restoring";
+  }
+
+  /**
+   * Saves everything another device needs to go on, in place of the last checkpoint. Only hosts can read it. Await it
+   * before you announce anything that must not be lost. If it rejects with DISCONNECTED or UNREACHABLE it may have been
+   * saved or not. Save the current state again once connected. Up to 256 KiB of JSON.
+   */
+  async checkpoint(data: Plain<CheckpointOf<A>>): Promise<{ revision: number }> {
+    return { revision: await this.#write("checkpoint", data, LIMITS.checkpointBytes) };
+  }
+
+  /** The last checkpoint, or undefined if there is none. Rejects with INCOMPATIBLE if this page cannot use it. */
+  async getCheckpoint(): Promise<Checkpoint<A> | undefined> {
+    const { snapshot } = (await this.session.insist({ op: "load", kind: "checkpoint" })) as Loaded;
+    if (!snapshot) return undefined;
+    const { schema, read } = this.#options;
+    if (!read && snapshot.schema !== schema) throw this.session.error("INCOMPATIBLE");
+    let data: CheckpointOf<A>;
+    try {
+      data = read ? read(snapshot.data, snapshot.schema) : (snapshot.data as CheckpointOf<A>);
+    } catch (cause) {
+      throw this.session.error("INCOMPATIBLE", { cause });
+    }
+    this.#restored = true;
+    return { data, revision: snapshot.revision, schema: snapshot.schema, savedAt: snapshot.savedAt };
+  }
+
+  /** The public state, also from before this page took over. */
+  get state(): StateOf<A> | undefined {
+    return this.#state;
+  }
+
+  /** Replaces the public state, which every player has and newcomers get at once. Up to 32 KiB of JSON. */
+  async setState(data: Plain<StateOf<A>>): Promise<{ revision: number }> {
+    const revision = await this.#write("state", data, LIMITS.stateBytes);
+    this.#state = data as StateOf<A>;
+    return { revision };
+  }
+
+  async #write(kind: SnapshotKind, data: unknown, most: number): Promise<number> {
+    const size = dataBytes(data);
+    if (size === undefined) throw this.session.error("INVALID_DATA");
+    if (size > most) throw this.session.error("TOO_LARGE");
+    const copy = JSON.parse(JSON.stringify(data)) as Json; // The application may change it while this waits.
+    const write = this.#writes[kind].then(async () => {
+      try {
+        const revision = this.#revisions[kind] ?? ((await this.session.request({ op: "load", kind })) as Loaded).snapshot?.revision ?? 0;
+        const saved = (await this.session.request({ op: kind, revision, schema: this.#options.schema, data: copy })) as Ack;
+        return (this.#revisions[kind] = saved.revision!);
+      } catch (error) {
+        if (["DISCONNECTED", "UNREACHABLE", "CONFLICT"].includes((error as ConnKitError).code)) this.#revisions[kind] = undefined;
+        throw error;
+      }
+    });
+    this.#writes[kind] = write.catch(() => {});
+    return write;
+  }
+
+  /**
+   * Lets the event go on after `resumeHost` or `adopt`, or takes back a `transfer`. Publish the restored state first.
+   * Rejects with NOT_RESTORED unless `getCheckpoint` has returned something, because players would meet a page that
+   * knows nothing of their game. Pass `restart` to do that on purpose.
+   */
+  async ready({ restart = false }: { restart?: boolean } = {}): Promise<void> {
+    if (!this.#restored && !restart) throw this.session.error("NOT_RESTORED");
+    await this.session.insist({ op: "ready" });
+    this.#restored = this.#ready = true;
+  }
+
+  /**
+   * A code that lets another device take over with `adopt` whenever this one is gone. Whoever has it can become the host,
+   * so never show it to players. It works until the next call, `revokeRecoveryCode` or the end of the room.
+   */
+  async recoveryCode(): Promise<string> {
+    return legible((await this.session.request({ op: "recovery", action: "issue" })) as Credential);
+  }
+  async revokeRecoveryCode(): Promise<void> {
+    await this.session.insist({ op: "recovery", action: "revoke" });
+  }
+
+  /**
+   * Hands the room to another device while this one still works. Pauses it, runs `save`, which should make the final
+   * checkpoint, and returns a code for `adopt` that works once within 5 minutes. This page then gets STALE_HOST in
+   * `onClose`. Until that happens `ready` takes everything back. If this rejects, the event goes on here.
+   */
+  async transfer(save?: () => unknown): Promise<string> {
+    const before = this.#ready;
+    this.#ready = false;
+    try {
+      const credential = (await this.session.request({ op: "transfer" })) as Credential;
+      await save?.();
+      return legible(credential);
+    } catch (error) {
+      this.#ready = before;
+      if (before && this.connected) await this.session.request({ op: "ready" }).catch(() => {}); // Otherwise reconnecting does it.
+      throw error;
+    }
+  }
+
+  // Questions to the audience.
+
+  /** Asks players to choose once. The relay counts, and this device hears nothing until it asks for results. */
+  async createPoll({ target = "all", prompt, durationMs, choices }: PollSettings): Promise<Poll> {
+    return (await this.#ask({ target, prompt, durationMs, kind: "choice", choices: [...choices] })) as Poll;
+  }
+  /** Asks players for answers of their own, to be read in pages. */
+  async createCollection({ target = "all", prompt, durationMs, maxBytes = 1024, maxPerMember = 1 }: BoxSettings): Promise<Box> {
+    return (await this.#ask({ target, prompt, durationMs, kind: "payload", maxBytes, maxPerMember })) as Box;
+  }
+  async #ask(settings: Unkeyed<Extract<Request, { op: "collection.create" }>>): Promise<Poll | Box> {
+    const reply = await this.session.insist({ op: "collection.create", key: nonce(8), ...settings });
+    return manage(this.session, (reply as CollectionReply).collection!);
+  }
+  /** Polls and boxes of this room, also those of an earlier host page. */
+  readonly collections = {
+    list: async (): Promise<{ id: string; kind: "choice" | "payload"; closed: boolean }[]> => {
+      const { collections } = (await this.session.insist({ op: "collection.list" })) as CollectionList;
+      return collections.map(({ id, kind, status }) => ({ id, kind, closed: status === "closed" }));
+    },
+    /** Rejects with NOT_FOUND, or with EXPIRED once the results have been deleted. */
+    get: async (id: string): Promise<Poll | Box> => manage(this.session, ((await this.session.insist({ op: "collection.get", collection: id })) as CollectionReply).collection!),
+  };
+  /** The time of a poll or box ran out. Not called for one that was closed by `close`, nor for what happened while disconnected. */
+  onCollectionClosed(listener: (id: string) => void): Unsubscribe {
+    return this.system.on("collection", listener);
+  }
+
   /** Sends to every player, not back to the host. */
   broadcast(...[event, data]: SendArgs<A["output"]>): SendResult {
     return this.session.send(event, data, "all");
@@ -258,6 +489,7 @@ export class HostRoom<A extends AppEvents = AppEvents> extends Room {
     super.dispose();
     this.#players.clear();
     this.#links.clear();
+    this.#groups.clear();
   }
 
   /** Ends the room for everyone and frees its code. */
@@ -271,24 +503,98 @@ export class Participant<A extends AppEvents = AppEvents> extends Room {
   readonly #nonce: string;
   #inputs = 0;
   #hostOnline: boolean;
+  readonly #readState: Validator<StateOf<A>>;
+  #state: { revision: number; data: StateOf<A> } | undefined;
+  readonly #questions = new Map<string, Question>();
 
-  constructor(session: Session, validators?: object) {
-    super(session, validators);
-    // Unlike crypto.randomUUID, this also works on a LAN page served over plain HTTP.
-    this.#nonce = Array.from(crypto.getRandomValues(new Uint8Array(8)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  constructor(session: Session, { output, state = (data) => data as StateOf<A> }: Validators<A> = {}) {
+    super(session, output);
+    this.#nonce = nonce(8);
+    this.#readState = state;
     this.#hostOnline = session.welcome.status === "active";
+    if (session.welcome.state) this.#publish(session.welcome.state);
+    for (const offer of session.welcome.collections ?? []) this.#open(offer);
     this.begin((frame) => {
       if (frame.op === "message") {
         const checked = this.check(frame);
         if (checked) this.events.emit(frame.event, checked.data);
-      } else if (frame.op === "hostStatus" || (frame.op === "welcome" && (frame.status === "active") !== this.#hostOnline)) {
-        this.#hostOnline = frame.status === "active";
-        this.system.emit("host", this.#hostOnline);
-      }
+      } else if (frame.op === "state") {
+        if (this.#publish(frame)) this.system.emit("state", this.#state!.data);
+      } else if (frame.op === "collection.opened") {
+        this.system.emit("question", this.#open(frame.collection));
+      } else if (frame.op === "collection.closed" || frame.op === "collection.revoked") {
+        this.#close(frame.collection, frame.op === "collection.closed" ? "closed" : "revoked");
+      } else if (frame.op === "welcome") {
+        if (frame.state && this.#publish(frame.state)) this.system.emit("state", this.#state!.data);
+        const open = frame.collections ?? [];
+        for (const id of [...this.#questions.keys()]) if (!open.some((offer) => offer.id === id)) this.#close(id, "closed");
+        for (const offer of open) this.system.emit("question", this.#open(offer));
+        if ((frame.status === "active") !== this.#hostOnline) this.#host(frame.status === "active");
+      } else if (frame.op === "hostStatus") this.#host(frame.status === "active");
+    }, {
+      begin: () => {
+        for (const question of [...this.#questions.values()]) this.system.emit("question", question);
+      },
     });
   }
 
-  /** False while the host is reconnecting. Inputs are refused until it is back. */
+  #host(online: boolean): void {
+    this.#hostOnline = online;
+    this.system.emit("host", online);
+  }
+
+  /** False if there is nothing new in it. */
+  #publish({ revision, data }: { revision: number; data: Json }): boolean {
+    if (revision === this.#state?.revision) return false;
+    try {
+      this.#state = { revision, data: this.#readState(data) };
+      return true;
+    } catch {
+      this.system.emit("error", this.session.error("INVALID_DATA"));
+      return false;
+    }
+  }
+
+  #open(offer: OpenCollection): Question {
+    const known = this.#questions.get(offer.id);
+    if (known) Question.update(known, offer);
+    const question = known ?? new Question(this.session, offer, () => this.nextInputId());
+    this.#questions.set(offer.id, question);
+    return question;
+  }
+  #close(id: string, reason: "closed" | "revoked"): void {
+    const question = this.#questions.get(id);
+    if (!question) return;
+    this.#questions.delete(id);
+    Question.update(question, undefined);
+    this.system.emit("question-end", question, reason);
+  }
+
+  /** What the host last published with `setState`. Undefined if it never did. */
+  get state(): StateOf<A> | undefined {
+    return this.#state?.data;
+  }
+  onState(listener: (state: StateOf<A>) => void): Unsubscribe {
+    return this.system.on("state", listener);
+  }
+
+  /** Open polls and boxes that this player may answer, oldest first. */
+  get questions(): readonly Question[] {
+    return [...this.#questions.values()];
+  }
+  /**
+   * A poll or box to show. Also called for those that were already open when this page entered the room, and again after
+   * a reconnect, with the same object and up-to-date receipts.
+   */
+  onCollection(listener: (question: Question) => void): Unsubscribe {
+    return this.system.on("question", listener);
+  }
+  /** It takes no more answers from this player: it was closed, or the player left the group it was meant for. */
+  onCollectionEnd(listener: (question: Question, reason: "closed" | "revoked") => void): Unsubscribe {
+    return this.system.on("question-end", listener);
+  }
+
+  /** False while the host is reconnecting or being replaced. Inputs are refused until it is back. Answers to polls are not. */
   get hostOnline(): boolean {
     return this.#hostOnline;
   }
@@ -321,3 +627,6 @@ export class Participant<A extends AppEvents = AppEvents> extends Room {
     this.dispose();
   }
 }
+
+/** In groups of four, for reading out and typing. The relay ignores the dashes. */
+const legible = ({ credential }: Credential): string => credential.replace(/(.{4})(?=.)/g, "$1-");

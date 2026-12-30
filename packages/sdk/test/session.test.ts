@@ -32,7 +32,7 @@ class FakeSocket {
 
 const welcome = (role: "host" | "participant", session = "s1") => ({
   op: "welcome", session, id: role === "host" ? "host" : "p1", role, generation: 1, epoch: 1, clockEpoch: "c", status: "active", at: 1_000, resume: "secret",
-  ...(role === "host" ? { roster: [] } : {}),
+  ...(role === "host" ? { roster: [], durability: "memory" } : {}),
 });
 const online = { op: "presence", member: "p1", state: "online" };
 const input = { op: "message", from: "p1", event: "x", data: 1, epoch: 1, receivedAt: 1, seq: 1, estimatedSentAt: null, uncertaintyMs: null };
@@ -187,4 +187,30 @@ test("the relay's retry hint survives a code this version does not know", async 
   player.onError((error: ConnKitError) => seen.push(error.code, error.retryable));
   socket.deliver({ op: "error", code: "NEW_CODE", retryable: false });
   assert.deepEqual(seen, ["INTERNAL", false]);
+});
+
+test("public state that fails validation is reported and the last good one stays", async (t) => {
+  const { entering, socket } = await dial(t, "participant", { state: (data: any) => { if (typeof data !== "number") throw new Error(); return data; } });
+  const state = (revision: number, data: unknown) => ({ op: "state", revision, data });
+  socket.deliver({ ...welcome("participant"), state: { revision: 1, data: 5 } });
+  const player = await entering;
+  assert.equal(player.state, 5); // Already there, without waiting for an event.
+  const seen: unknown[] = [];
+  player.onState((data: unknown) => seen.push(data));
+  player.onError((error: ConnKitError) => seen.push(error.code));
+  await tick();
+  socket.deliver(state(2, "six"), state(3, 7), state(3, 7));
+  assert.deepEqual([seen, player.state], [["INVALID_DATA", 7], 7]);
+});
+
+test("a refused request does not end the session, whatever the reason", async (t) => {
+  const { entering, socket } = await dial(t, "host");
+  socket.deliver(welcome("host"));
+  const room = await entering;
+  await tick();
+  const asked = room.collections.get("gone");
+  const { requestId } = socket.sent.at(-1);
+  socket.deliver({ op: "error", code: "EXPIRED", message: "", retryable: false, requestId }, { op: "error", code: "EXPIRED", message: "", retryable: false, requestId: "r999" });
+  await assert.rejects(asked, { code: "EXPIRED" });
+  assert.equal(room.connected, true);
 });

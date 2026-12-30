@@ -1,10 +1,12 @@
-import { Relay, type Limits, type RelaySocket } from "@connkit/core";
+import { MemoryStore, Relay, type Clock, type Ids, type Limits, type RelaySocket, type Store } from "@connkit/core";
 import { FakeClock, sequentialIds } from "@connkit/core/testing";
+import { HOST_RELAY_PATH } from "@connkit/protocol";
 import { discover, route } from "../../apps/local/src/discovery.ts";
 import { createClientOn, type Client, type ClientOptions } from "../../packages/sdk/src/client.ts";
 import type { Platform } from "../../packages/sdk/src/platform.ts";
 import type { AppEvents } from "../../packages/sdk/src/rooms.ts";
 
+export type { Answer, Box, Poll, Question } from "../../packages/sdk/src/collections.ts";
 export type { HostRoom, Participant, Player } from "../../packages/sdk/src/rooms.ts";
 
 /** One-way delays in milliseconds. Jitter is added evenly between zero and its value, per frame. */
@@ -25,15 +27,46 @@ export function random(seed: number): () => number {
 export class Network {
   readonly clock = new FakeClock(1_000);
   readonly random: () => number;
-  readonly relay: Relay;
+  readonly #limits: Partial<Limits>;
+  readonly #ids: Ids = sequentialIds();
+  /** Outlives the relay process, as a disk does. */
+  readonly #store: Store = new MemoryStore();
+  readonly #devices: Device[] = [];
+  #process: { relay: Relay; crash: () => void } | undefined;
 
   constructor(options: { seed?: number; limits?: Partial<Limits> } = {}) {
     this.random = random(options.seed ?? 1);
-    this.relay = new Relay({ clock: this.clock, ids: sequentialIds(), ...(options.limits ? { limits: options.limits } : {}) });
+    this.#limits = options.limits ?? {};
+    this.boot();
+  }
+
+  get relay(): Relay {
+    if (!this.#process) throw new Error("The relay is not running");
+    return this.#process.relay;
+  }
+  get running(): boolean {
+    return this.#process !== undefined;
+  }
+
+  /** The relay process dies without a word. The operating system closes its sockets. */
+  crash(): void {
+    this.#process?.crash();
+    this.#process = undefined;
+    for (const device of this.#devices) device.sever();
+  }
+  /** A new process, whose monotonic clock starts anew. */
+  boot(): void {
+    const { clock } = this;
+    const started = clock.now() - 1_000;
+    let alive = true;
+    const own: Clock = { now: () => clock.now() - started, wall: () => clock.wall(), after: (ms, fn) => clock.after(ms, () => void (alive && fn())) };
+    this.#process = { relay: new Relay({ clock: own, ids: this.#ids, store: this.#store, limits: this.#limits }), crash: () => void (alive = false) };
   }
 
   device(path: Path, clock: { offset?: number; drift?: number } = {}): Device {
-    return new Device(this, path, clock.offset ?? this.random() * 1e6, clock.drift ?? 0);
+    const device = new Device(this, path, clock.offset ?? this.random() * 1e6, clock.drift ?? 0);
+    this.#devices.push(device);
+    return device;
   }
 
   /** Lets time pass, with promises settling between timers as they would in a browser. */
@@ -66,6 +99,10 @@ export class Device {
   path: Path;
   /** Frames this device wrote to a socket, whether or not they arrived. */
   readonly sent: any[] = [];
+  /** Frames the page received. */
+  readonly received: any[] = [];
+  /** Loses this many answers to HTTP requests that the relay did handle. */
+  loseAnswers = 0;
   readonly #network: Network;
   readonly #offset: number;
   readonly #drift: number;
@@ -179,7 +216,8 @@ export class Device {
   }
 
   #platform(): Platform {
-    const { clock, relay } = this.#network;
+    const network = this.#network;
+    const { clock } = network;
     const device = this;
     return {
       now: () => this.now(),
@@ -199,20 +237,22 @@ export class Device {
         const cancel = this.#after(timeoutMs, () => reject(new Error("timeout")));
         clock.after(this.#delay("up"), () => {
           if (this.#state !== "up") return;
-          const { status, body: answer } = discover(relay, route(url.pathname)!, body, false);
+          if (!network.running) return reject(new Error("connection refused"));
+          const { status, body: answer } = discover(network.relay, route(url.pathname)!, body, false);
           clock.after(this.#delay("down"), this.#local(() => {
-            if (this.#state !== "up") return;
+            if (this.#state !== "up" || (this.loseAnswers > 0 && this.loseAnswers--)) return;
             cancel();
             resolve({ ok: status === 200, text: JSON.stringify(answer) });
           }));
         });
       }),
-      socket: () => {
-        const link = new Link(relay, {
+      socket: (url) => {
+        const link = new Link(network, new URL(url).pathname === HOST_RELAY_PATH, {
           state: () => this.#state,
           travel: (direction, run) => clock.after(this.#delay(direction), direction === "down" ? this.#local(run) : run),
           reach: (run) => void clock.after(this.#delay("down"), run),
           sent: (text) => void device.sent.push(JSON.parse(text)),
+          received: (text) => void device.received.push(JSON.parse(text)),
           gone: () => void this.#links.delete(link),
         });
         this.#links.add(link);
@@ -228,6 +268,7 @@ type Wire = {
   /** Gets something to the device without needing the page. */
   reach(run: () => void): void;
   sent(text: string): void;
+  received(text: string): void;
   gone(): void;
 };
 
@@ -244,16 +285,21 @@ class Link {
   readonly #held: (() => void)[] = [];
   #peer: RelaySocket | undefined;
 
-  constructor(relay: Relay, wire: Wire) {
+  constructor(network: Network, host: boolean, wire: Wire) {
     this.#wire = wire;
     this.dead = wire.state() === "cut";
     this.#carry("up", () => {
-      this.#peer = relay.connect({
-        send: (text) => this.#carry("down", () => this.readyState === 1 && this.onmessage?.({ data: text })),
+      if (!network.running) return this.#carry("down", () => this.#close(1006, ""));
+      this.#peer = network.relay.connect({
+        send: (text) => this.#carry("down", () => {
+          if (this.readyState !== 1) return;
+          this.#wire.received(text);
+          this.onmessage?.({ data: text });
+        }),
         ping: (id) => this.#echo(id),
         close: (code, reason) => this.#carry("down", () => this.#close(code, reason)),
         abort: () => this.#carry("down", () => this.#close(1006, "")),
-      });
+      }, host ? { host: true } : undefined);
       if (this.#peer) this.#carry("down", () => {
         this.readyState = 1;
         this.onopen?.();
