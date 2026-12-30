@@ -86,8 +86,11 @@ export type CreateOptions = {
   code?: string | undefined;
   /** A secret the creator makes up. The same one gets another ticket for the same room after a lost answer. */
   key?: string | undefined;
-  /** For a caller that has already recorded the room under this ID. */
+  /** The digest of `key`, for a caller that knows only that. */
+  credential?: string | undefined;
+  /** For a caller that has already recorded the room under this ID, and with this epoch. */
   session?: string | undefined;
+  epoch?: number | undefined;
 };
 /** Contains no codes, so that it can be shown to an operator. */
 export type RoomSummary = { session: string; app: string; status: "pending" | RoomStatus; players: number };
@@ -169,6 +172,8 @@ export class Relay {
   readonly #codes = new Map<string, Session>();
   readonly #sessions = new Map<string, Session>();
   readonly #grants = new Map<string, Grant>();
+  /** Rooms that ended while the store may still have them, by app and code. */
+  readonly #ending = new Map<string, string>();
   /** Refuses each socket that has not said hello yet. */
   readonly #strangers = new Set<(code: ErrorCode) => void>();
   readonly #delay = new Histogram();
@@ -205,17 +210,13 @@ export class Relay {
     return { relayDelayMs: this.#delay.summary, ...this.#counts, commitMs: this.#commits.summary, timing: { sockets: sockets.length, measured: rtts.length, slowestMs } };
   }
 
-  create(app: string, { maxPlayers = this.#limits.players.default, code: wanted, key: secret, session: id }: CreateOptions = {}): Result<Allocated> {
+  create(app: string, { maxPlayers = this.#limits.players.default, code: wanted, key: secret, credential = secret === undefined ? undefined : this.#ids.digest(secret), session: id, epoch = 1 }: CreateOptions = {}): Result<Allocated> {
     if (this.#stopped) return { ok: false, code: "INTERNAL" };
     const custom = wanted === undefined ? undefined : normalizeCode(wanted);
     if (!Number.isInteger(maxPlayers) || maxPlayers < 1 || maxPlayers > this.#limits.players.max || (wanted !== undefined && custom === undefined)
       || (secret !== undefined && secret.length < CLAIM_CHARS)) return { ok: false, code: "MALFORMED" };
-    const credential = secret === undefined ? undefined : this.#ids.digest(secret);
-    if (credential !== undefined) {
-      for (const session of this.#sessions.values()) {
-        if (session.app === app && session.secrets.get(credential) === HOST) return this.#grant(session, HOST, credential);
-      }
-    }
+    const known = credential === undefined ? undefined : this.created(app, credential);
+    if (known !== undefined) return this.#grant(this.#sessions.get(known)!, HOST, credential);
     // The creator has moved on to another secret, so whoever repeats this one is late or somebody else.
     if (id !== undefined && this.#sessions.has(id)) return { ok: false, code: "INVALID_CREDENTIAL" };
     if (this.#codes.size >= this.#limits.rooms) return { ok: false, code: "FULL" };
@@ -225,7 +226,7 @@ export class Relay {
       if (tries === 20) return { ok: false, code: "FULL" };
       code = this.#ids.code();
     }
-    const session = this.#track(app, code, createRoom(id ?? this.#ids.session(), this.#ids.clockEpoch(), maxPlayers));
+    const session = this.#track(app, code, { ...createRoom(id ?? this.#ids.session(), this.#ids.clockEpoch(), maxPlayers), epoch });
     if (credential !== undefined) {
       this.#seat(session, HOST);
       this.#keepSecrets(session, HOST, [credential]);
@@ -233,10 +234,16 @@ export class Relay {
     return this.#grant(session, HOST, credential);
   }
 
-  /** The running room that has this code now. */
+  /** The room that was created with a key of this digest, until its host has moved on to another secret. */
+  created(app: string, credential: string): string | undefined {
+    for (const session of this.#sessions.values()) if (session.app === app && session.secrets.get(credential) === HOST) return session.state.session;
+    return undefined;
+  }
+
+  /** The room that has this code now, or one that had it and is not yet gone from the store. */
   locate(app: string, rawCode: string): string | undefined {
     const session = this.#find(app, rawCode);
-    return typeof session === "string" ? undefined : session.state.session;
+    return typeof session === "string" ? this.#ending.get(key(app, normalizeCode(rawCode) ?? "")) : session.state.session;
   }
 
   get rooms(): RoomSummary[] {
@@ -269,6 +276,7 @@ export class Relay {
       write: (change) => this.#write(session, change),
       attempt: (change) => this.#attempt(session, change),
       send: (to, frame) => this.#send(session, to, frame),
+      accepted: () => this.#usage?.accepted(session.app),
     }, records);
   }
 
@@ -277,7 +285,7 @@ export class Relay {
     for (const { room, members, collections } of this.#store.open()) {
       const left = room.deadline === null ? this.#limits.hostGraceMs : Math.min(room.deadline - this.#clock.wall(), this.#limits.hostGraceMs);
       if (left <= 0) {
-        this.#remove(room);
+        this.#discard(room);
         continue;
       }
       const players = members.filter(({ id }) => id !== HOST);
@@ -423,7 +431,7 @@ export class Relay {
     this.#removals.clear();
     for (const refuse of [...this.#strangers]) refuse(survives ? "INTERNAL" : "CLOSED");
     for (const session of [...this.#codes.values()]) {
-      if (survives && session.state.status !== "pending") this.#abandon(session);
+      if (survives) this.#abandon(session);
       else this.#end(session, "CLOSED");
     }
   }
@@ -570,15 +578,15 @@ export class Relay {
     }
   }
 
-  #write<T>(session: Session, change: (tx: Transaction) => T): T {
+  #write<T>(session: Session, change: (tx: Transaction) => T, required = false): T {
     const started = this.#clock.now();
-    const result = this.#store.write(authorityOf(session.state), change);
+    const result = this.#store.write(authorityOf(session.state), change, required);
     this.#commits.record(this.#clock.now() - started);
     return result;
   }
 
-  #attempt(session: Session, change: (tx: Transaction) => void): boolean {
-    return this.#guard(session, () => void this.#store.write(authorityOf(session.state), change));
+  #attempt(session: Session, change: (tx: Transaction) => void, required = false): boolean {
+    return this.#guard(session, () => void this.#store.write(authorityOf(session.state), change, required));
   }
 
   #wall(at: number): number {
@@ -715,7 +723,6 @@ export class Relay {
   #collect(session: Session, member: string, frame: CollectionFrame): ServerFrame {
     let answer: ServerFrame = errorFrame("NOT_SAVED", frame.requestId);
     this.#guard(session, () => void (answer = session.collections.handle(member, frame)));
-    if ((answer as ServerFrame).op === "receipt") this.#usage?.accepted(session.app);
     return answer;
   }
 
@@ -785,8 +792,9 @@ export class Relay {
     const requestId = event.type === "frame" ? event.frame.requestId : undefined;
     const deadline = state.status === "active" ? null : before.status === "active" ? this.#clock.now() + this.#limits.hostGraceMs : session.deadline;
     // A host is told that a kick or a change of groups failed. Anything else happens whether or not it can be saved.
-    const saved = this.#save(session, state, deadline);
-    if (!saved && event.type === "frame" && (event.frame.op === "kick" || event.frame.op === "group")) {
+    const optional = event.type === "frame" && (event.frame.op === "kick" || event.frame.op === "group");
+    const saved = this.#save(session, state, deadline, !optional);
+    if (!saved && optional) {
       this.#send(session, [event.member], errorFrame("NOT_SAVED", requestId));
       return { state: session.state, effects: [], error: "NOT_SAVED" };
     }
@@ -801,6 +809,10 @@ export class Relay {
     // A new host device gets its own time to restore, even if the room was already waiting for one.
     const handedOver = state.generation !== before.generation;
     if ((state.status !== before.status || handedOver) && state.status !== "ended") this.#moved(session);
+    // First, so that nobody hears that it is over before that is certain.
+    if (result.effects.some(({ type }) => type === "end")) this.#remove(session);
+    // Whether this member gets a message to the group depends on what is being stored.
+    if (event.type === "frame" && event.frame.op === "group" && state !== before) session.seats.get(event.frame.member)?.socket?.connection.fence();
     for (const effect of result.effects) {
       if (effect.type === "send") {
         const { frame, to } = effect;
@@ -816,7 +828,7 @@ export class Relay {
       } else if (effect.type === "drop") {
         this.#drop(session, effect.member, effect.code);
       } else {
-        this.#end(session, effect.code);
+        this.#close(session, effect.code);
       }
     }
     if (event.type === "frame" && event.frame.op === "transfer" && event.member === HOST) {
@@ -827,7 +839,7 @@ export class Relay {
   }
 
   /** Commits what a step changed that has to outlive this process. False if it could not. */
-  #save(session: Session, after: RoomState, deadline: number | null): boolean {
+  #save(session: Session, after: RoomState, deadline: number | null, required: boolean): boolean {
     const before = session.state;
     if (before.status === "pending" || after.status === "ended") return true; // Not stored yet, or about to be removed.
     const gone = before.participants === after.participants ? []
@@ -839,7 +851,7 @@ export class Relay {
       for (const id of [...gone, ...session.owed]) tx.removeMember(id);
       for (const id of regrouped) tx.member({ id, secrets: session.seats.get(id)!.secrets, groups: after.groups.get(id) ?? [] });
       if (deadline !== session.stored) tx.room({ deadline: deadline === null ? null : this.#wall(deadline) });
-    }));
+    }, required));
     if (saved) {
       session.owed.clear();
       session.stored = deadline;
@@ -855,15 +867,23 @@ export class Relay {
     const saved = this.#attempt(session, (tx) => {
       for (const id of owed) tx.removeMember(id);
       if (deadline !== session.stored) tx.room({ deadline: deadline === null ? null : this.#wall(deadline) });
-    });
+    }, true);
     if (saved) {
       owed.clear();
       session.stored = deadline;
     } else if (session.state.status !== "ended") session.cancelRetry = this.#clock.after(RETRY_MS, () => this.#settle(session));
   }
 
+  #remove(session: Session): void {
+    const slot = key(session.app, session.code);
+    const { session: id } = session.state;
+    this.#discard(authorityOf(session.state));
+    this.#ending.set(slot, id);
+    this.#store.settled(id, () => void (this.#ending.get(slot) === id && this.#ending.delete(slot)));
+  }
+
   /** Until it worked. A room that has ended must not come back with the next process. */
-  #remove(room: Authority): void {
+  #discard(room: Authority): void {
     try {
       this.#store.remove(room);
     } catch (error) {
@@ -872,11 +892,11 @@ export class Relay {
       if (error instanceof Fenced || this.#stopped) return;
       const cancel = this.#clock.after(RETRY_MS, () => {
         this.#removals.delete(again);
-        this.#remove(room);
+        this.#discard(room);
       });
       const again = () => {
         cancel();
-        this.#remove(room);
+        this.#discard(room);
       };
       this.#removals.add(again);
     }
@@ -897,7 +917,12 @@ export class Relay {
   }
 
   #end(session: Session, code: ErrorCode): void {
-    this.#remove(authorityOf(session.state));
+    this.#remove(session);
+    this.#close(session, code);
+  }
+
+  /** For a room that is being removed from the store. */
+  #close(session: Session, code: ErrorCode): void {
     this.#forget(session);
     for (const member of [...session.seats.keys()]) this.#drop(session, member, code);
   }

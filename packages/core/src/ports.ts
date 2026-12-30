@@ -22,7 +22,8 @@ export interface Ids {
 
 /** One client socket. Every call is fire and forget; the transport bounds its own queue. */
 export interface Connection {
-  send(text: string): void;
+  /** False if it was not even queued. */
+  send(text: string): boolean;
   /** Asks the client's transport to echo `id` through `RelaySocket.pong`, without involving the application. */
   ping(id: string): void;
   /** Closes after everything sent so far. */
@@ -38,6 +39,6 @@ export interface Usage {
   disconnected(app: string): void;
   /** A message or an answer that the relay took on. */
   accepted(app: string): void;
-  /** UTF-8 bytes of a frame, once per recipient. */
+  /** UTF-8 bytes of a frame, once per recipient whose socket took it. */
   delivered(app: string, bytes: number): void;
 }

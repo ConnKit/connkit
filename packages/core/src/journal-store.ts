@@ -46,9 +46,13 @@ type Entry = {
   current?: { batch: Batch; since: number } | undefined;
   next?: { batch: Batch; since: number } | undefined;
   /** Callbacks waiting for the current batch, and for the next. */
-  waiting: [(() => void)[], (() => void)[]];
+  waiting: [Waiting, Waiting];
   cancelRetry: () => void;
+  /** Outcomes to handle in order, if a backend answers while an earlier one is being handled. */
+  outcomes: (() => void)[] | undefined;
 };
+
+type Waiting = Set<{ then: () => void }>;
 
 const RETRY_MS = { first: 50, most: 1_000 };
 
@@ -108,11 +112,11 @@ export class JournalStore implements Store {
     this.#flush(room.session);
   }
 
-  write<T>(authority: Authority, change: (tx: Transaction) => T): T {
+  write<T>(authority: Authority, change: (tx: Transaction) => T, required = false): T {
     this.#refuseIfClosed();
     const entry = this.#entries.get(authority.session);
     const since = entry?.current?.since;
-    if (since !== undefined && this.#clock.now() - since > this.#stallMs) throw new Stalled(`Not committed for ${Math.round(this.#clock.now() - since)} ms`);
+    if (!required && since !== undefined && this.#clock.now() - since > this.#stallMs) throw new Stalled(`Not committed for ${Math.round(this.#clock.now() - since)} ms`);
     // Recorded beside the memory store's own list, and kept only if that accepted all of it.
     const changes: ((batch: Batch) => void)[] = [];
     const result = this.#memory.write(authority, (tx) => change({
@@ -187,10 +191,16 @@ export class JournalStore implements Store {
     return this.#memory.responses(session, collection, after, until, limit);
   }
 
-  settled(session: string, then: () => void): void {
+  settled(session: string, then: () => void): () => void {
     const entry = this.#entries.get(session);
-    if (!entry?.current) then();
-    else entry.waiting[entry.next ? 1 : 0].push(then);
+    if (!entry?.current) {
+      then();
+      return () => {};
+    }
+    const waiting = entry.waiting[entry.next ? 1 : 0];
+    const item = { then };
+    waiting.add(item);
+    return () => void waiting.delete(item);
   }
 
   watch(lost: (session: string) => void): void {
@@ -215,7 +225,7 @@ export class JournalStore implements Store {
   }
 
   #track(room: RoomRecord, version: number): Entry {
-    const entry: Entry = { room, version, waiting: [[], []], cancelRetry: () => {} };
+    const entry: Entry = { room, version, waiting: [new Set(), new Set()], cancelRetry: () => {}, outcomes: undefined };
     this.#entries.set(room.session, entry);
     return entry;
   }
@@ -237,12 +247,12 @@ export class JournalStore implements Store {
     if (entry.current || !entry.next) return;
     entry.current = entry.next;
     entry.next = undefined;
-    entry.waiting = [entry.waiting[1], []];
+    entry.waiting = [entry.waiting[1], new Set()];
     this.#offer(session, entry, entry.current.batch, RETRY_MS.first);
   }
 
   #offer(session: string, entry: Entry, batch: Batch, wait: number): void {
-    this.#backend.commit(batch, (outcome) => {
+    const finish = (outcome: Outcome) => {
       if (this.#closed) return;
       if (outcome === "failed") {
         entry.cancelRetry = this.#clock.after(wait, () => this.#offer(session, entry, batch, Math.min(wait * 2, RETRY_MS.most)));
@@ -261,10 +271,21 @@ export class JournalStore implements Store {
       } else {
         if (batch.removed) this.#entries.delete(session);
         else this.#flush(session);
-        for (const then of ready) then();
-        if (batch.removed) for (const then of later) then();
+        for (const { then } of ready) then();
+        if (batch.removed) for (const { then } of later) then();
       }
       if (this.backlog.rooms === 0) for (const then of this.#drained.splice(0)) then();
+    };
+    this.#backend.commit(batch, (outcome) => {
+      // Whoever waits for this batch hears of it before anyone who waits for the next, even if that is committed at once.
+      if (entry.outcomes) return void entry.outcomes.push(() => finish(outcome));
+      entry.outcomes = [];
+      try {
+        finish(outcome);
+        for (let next; (next = entry.outcomes.shift()); ) next();
+      } finally {
+        entry.outcomes = undefined;
+      }
     });
   }
 }

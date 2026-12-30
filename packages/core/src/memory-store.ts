@@ -82,8 +82,9 @@ export class MemoryStore implements Store {
   }
 
   /** Every call returns after its commit. */
-  settled(_session: string, then: () => void): void {
+  settled(_session: string, then: () => void): () => void {
     then();
+    return () => {};
   }
 
   close(): void {}

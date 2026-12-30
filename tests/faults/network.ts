@@ -303,11 +303,14 @@ class Link {
     this.#carry("up", () => {
       if (!network.running) return this.#carry("down", () => this.#close(1006, ""));
       this.#peer = network.relay.connect({
-        send: (text) => this.#carry("down", () => {
-          if (this.readyState !== 1) return;
-          this.#wire.received(text);
-          this.onmessage?.({ data: text });
-        }),
+        send: (text) => {
+          this.#carry("down", () => {
+            if (this.readyState !== 1) return;
+            this.#wire.received(text);
+            this.onmessage?.({ data: text });
+          });
+          return true;
+        },
         ping: (id) => this.#echo(id),
         close: (code, reason) => this.#carry("down", () => this.#close(code, reason)),
         abort: () => {

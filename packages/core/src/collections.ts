@@ -33,6 +33,8 @@ export type Context = {
   /** The same for work that nobody waits for. False if it failed. */
   attempt(change: (tx: Transaction) => void): boolean;
   send(to: readonly string[], frame: ServerFrame): void;
+  /** A new answer was stored. */
+  accepted(): void;
 };
 
 /**
@@ -147,6 +149,7 @@ export class Collections {
       tx.collection(next);
     });
     this.#entries.get(record.id)!.record = next;
+    this.#context.accepted();
     return { v: 1, op: "receipt", requestId, receipt: receiptOf(record, response) };
   }
 

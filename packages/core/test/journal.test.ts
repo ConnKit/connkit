@@ -81,12 +81,78 @@ test("nothing that depends on a commit is sent before it, and everything is afte
   Object.assign(all, { next });
   expect(() => next.say({ op: "hello", ticket: ok(s.relay.adopt("quiz", code, credential, "c".repeat(32))).ticket }), { host: ["STALE_HOST"], next: ["welcome"] });
   expect(ask(next, { op: "ready" }), { next: ["ack"], ada: ["hostStatus"] });
-  // The room is over whatever happens, so the host need not wait. The rest hear of it once it cannot come back.
   ask(next, { op: "close" })();
-  assert.deepEqual(ops(), { next: ["ack"] });
+  assert.deepEqual([ops(), s.relay.locate("quiz", code)], [{}, sessionId]); // Whoever asks for the code has to wait as well.
   s.commit();
-  assert.deepEqual([ops(), s.database.load()], [{ ada: ["CLOSED"] }, []]);
+  assert.deepEqual([ops(), s.database.load(), s.relay.locate("quiz", code)], [{ next: ["ack"], ada: ["CLOSED"] }, [], undefined]);
   assert.equal(s.clock.pending, 0);
+});
+
+test("whoever leaves or loses its host while the store is behind hears of it once it is stored, not before", () => {
+  const s = manual();
+  const { host, players: [ada, bob] } = s.room(2);
+  host.say({ op: "checkpoint", requestId: "c", revision: 0, schema: 1, data: 1 });
+  s.wait(5_100);
+  ada!.say({ op: "leave", requestId: "l" });
+  host.socket.closed();
+  const { done, batch } = s.waiting.shift()!;
+  done(s.database.commit(batch)); // The checkpoint, and nothing else.
+  assert.deepEqual([ada!.take(), bob!.take()], [[], []]);
+  s.commit();
+  assert.deepEqual([ada!.take()[0].op, bob!.take()[0].op], ["ack", "hostStatus"]);
+  const [{ room, members }] = s.database.load() as [ReturnType<FakeDatabase["load"]>[number]];
+  assert.deepEqual([room.deadline === null, members.map(({ id }) => id)], [false, ["host", "p2"]]);
+});
+
+test("a message to a group reaches a new member once its membership is stored, and others at once", () => {
+  const s = manual();
+  const { host, players: [ada, bob] } = s.room(2);
+  host.say({ op: "group", requestId: "1", member: "p2", group: "g", action: "add" });
+  s.commit();
+  host.say({ op: "group", requestId: "2", member: "p1", group: "g", action: "add" });
+  host.say({ op: "send", event: "e", data: 1, to: { group: "g" } });
+  assert.deepEqual([ada!.take().length, bob!.take().length], [0, 1]);
+  s.commit();
+  assert.deepEqual(ada!.take().map(({ op }) => op), ["message"]);
+});
+
+test("frames keep their order if a commit is done at once", () => {
+  const database = new FakeDatabase();
+  const { clock, ids } = setup().world;
+  let first: (() => void) | undefined;
+  const store = new JournalStore({ clock, backend: { commit: (batch, done) => {
+    if (batch.version === 0) first = () => done(database.commit(batch));
+    else done(database.commit(batch));
+  } } });
+  const s = setup({ world: { clock, ids, store } });
+  const host = s.dial();
+  host.say({ op: "hello", ticket: ok(s.relay.create("quiz")).ticket });
+  host.say({ op: "checkpoint", requestId: "c", revision: 0, schema: 1, data: 1 });
+  first!();
+  assert.deepEqual(host.take().map(({ op }) => op), ["welcome", "ack"]);
+});
+
+test("a client that asks for more than it can be told waits neither for ever nor in memory", () => {
+  const s = manual();
+  const { host } = s.room(0);
+  let waiting = 0;
+  const settled = s.store.settled.bind(s.store);
+  s.store.settled = (session, then) => {
+    waiting++;
+    const cancel = settled(session, () => {
+      waiting--;
+      then();
+    });
+    return () => {
+      waiting--;
+      cancel();
+    };
+  };
+  host.say({ op: "checkpoint", requestId: "c", revision: 0, schema: 1, data: "x".repeat(100_000) });
+  for (let i = 0; i < 9; i++) host.say({ op: "load", requestId: `l${i}`, kind: "checkpoint" });
+  assert.deepEqual([host.link.aborted, waiting], [false, 10]);
+  for (let i = 0; i < 3; i++) host.say({ op: "load", requestId: `m${i}`, kind: "checkpoint" });
+  assert.deepEqual([host.link.aborted, waiting], [true, 0]);
 });
 
 test("live traffic does not wait for the store, except behind frames of the same connection that do", () => {
@@ -113,8 +179,6 @@ test("a room that cannot store anything for long lets its clients go, and is who
   assert.deepEqual([bob!.take(), bob!.link.aborted], [[], true]); // Told nothing, rather than something that may not hold.
   assert.equal(host.link.aborted, true); // It was owed the news that Bob left.
   host.socket.closed();
-  const reported = s.relay.metrics.notSaved;
-  assert.ok(reported > 0);
   const again = s.dial();
   again.say({ op: "hello", ticket: ok(s.relay.resume(sessionId, host.secret)).ticket });
   assert.deepEqual([again.take()[0].code, ada!.link.aborted], ["NOT_SAVED", false]);
@@ -122,8 +186,6 @@ test("a room that cannot store anything for long lets its clients go, and is who
   assert.deepEqual([ada!.take(), ada!.link.aborted], [[], true]); // It waited to hear that the host was gone.
   ada!.socket.closed();
   assert.throws(() => s.store.write({ session: sessionId, epoch: 1, generation: 1 }, () => {}), Stalled);
-  s.commit();
-  s.wait(1_100); // The relay stores what it could not before.
   s.commit();
   assert.deepEqual(s.store.backlog, { rooms: 0, oldestMs: 0 });
   const [row] = s.database.load();
@@ -295,7 +357,7 @@ test("usage counts every socket, accepted message and delivered byte once", () =
   } });
   let sent = 0;
   const dial = (ticket: string) => {
-    const socket = relay.connect({ send: (text) => void (sent += Buffer.byteLength(text)), ping: () => {}, close: () => {}, abort: () => {} })!;
+    const socket = relay.connect({ send: (text) => (sent += Buffer.byteLength(text)) > 0, ping: () => {}, close: () => {}, abort: () => {} })!;
     socket.receive(JSON.stringify({ v: 1, op: "hello", ticket }));
     return { ...socket, say: (frame: object) => socket.receive(JSON.stringify({ v: 1, ...frame })) };
   };

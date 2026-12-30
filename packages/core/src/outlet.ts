@@ -1,6 +1,9 @@
 import { byteLength } from "@connkit/protocol";
 import type { Clock, Connection } from "./ports.ts";
 
+/** What may wait for one client. Beyond that it is better off reconnecting, as with a slow socket. */
+const HELD_BYTES = 2 ** 20;
+
 /** `commit`: whatever is being stored now. `turn`: only the frames before it. `nothing`: may overtake them. */
 export type Needs = "commit" | "turn" | "nothing";
 
@@ -12,10 +15,14 @@ export class Outlet {
   readonly #transport: Connection;
   readonly #clock: Clock;
   readonly #holdMs: number;
-  #settled: (then: () => void) => void = (then) => then();
+  #settled: (then: () => void) => () => void = (then) => {
+    then();
+    return () => {};
+  };
   #delivered: ((bytes: number) => void) | undefined;
-  /** When each frame began to wait, oldest first. */
-  readonly #waiting: number[] = [];
+  /** Frames that wait, oldest first, with when that began. */
+  readonly #waiting: { at: number; bytes: number; cancel: () => void }[] = [];
+  #bytes = 0;
   #cancel: (() => void) | undefined;
   #gone = false;
 
@@ -26,16 +33,20 @@ export class Outlet {
   }
 
   /** `settled` calls back in the order in which it was called. */
-  enter(settled: (then: () => void) => void, delivered?: (bytes: number) => void): void {
+  enter(settled: (then: () => void) => () => void, delivered?: (bytes: number) => void): void {
     this.#settled = settled;
     this.#delivered = delivered;
   }
 
   send(text: string, needs: Needs = "commit"): void {
     this.#pass(needs, () => {
-      this.#delivered?.(byteLength(text));
-      this.#transport.send(text);
-    });
+      if (this.#transport.send(text)) this.#delivered?.(byteLength(text));
+    }, text.length);
+  }
+
+  /** Everything after this waits for what is being stored now, also live messages. For a client that may only get them because of it. */
+  fence(): void {
+    this.#pass("commit", () => {});
   }
 
   ping(id: string): void {
@@ -64,18 +75,23 @@ export class Outlet {
   /** The socket is gone, or as good as gone. */
   forget(): void {
     this.#gone = true;
-    this.#waiting.length = 0;
+    for (const { cancel } of this.#waiting.splice(0)) cancel();
+    this.#bytes = 0;
     this.#cancel?.();
     this.#cancel = undefined;
   }
 
-  #pass(needs: Needs, deliver: () => void): void {
+  #pass(needs: Needs, deliver: () => void, bytes = 0): void {
     if (this.#gone) return;
     if (needs === "nothing" || (needs === "turn" && this.#waiting.length === 0)) return deliver();
-    this.#waiting.push(this.#clock.now());
-    this.#settled(() => {
+    if (this.#bytes + bytes > HELD_BYTES) return this.abort();
+    const frame = { at: this.#clock.now(), bytes, cancel: () => {} };
+    this.#waiting.push(frame);
+    this.#bytes += bytes;
+    frame.cancel = this.#settled(() => {
       if (this.#gone) return;
       this.#waiting.shift();
+      this.#bytes -= bytes;
       if (this.#waiting.length === 0) {
         this.#cancel?.();
         this.#cancel = undefined;
@@ -87,7 +103,7 @@ export class Outlet {
 
   /** The client learns nothing while it waits. It is better off reconnecting, which tells it where things stand. */
   #check(): void {
-    const age = this.#clock.now() - this.#waiting[0]!;
+    const age = this.#clock.now() - this.#waiting[0]!.at;
     if (age >= this.#holdMs) return this.abort();
     this.#cancel = this.#clock.after(this.#holdMs - age, () => this.#check());
   }

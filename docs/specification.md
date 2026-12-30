@@ -218,7 +218,7 @@ These settle questions raised by [ADR 0001](decisions/0001-transport.md#resolve-
 
 **Creating a room**
 
-- `POST /v1/apps/{app}/rooms` takes `maxPlayers`, `key` and `code`, all optional. The SDK always sends a `key`, a new secret of at least 32 characters. After a lost answer the same key gets another ticket for the same room, until the host's first frame after its welcome. It never creates a second room.
+- `POST /v1/apps/{app}/rooms` takes `maxPlayers`, `key` and `code`, all optional. The SDK always sends a `key`, a new secret of at least 32 characters. After a lost answer the same key gets another ticket for the same room, until the host's first frame after its welcome, also if the service was restarted meanwhile. After that it is refused. It never creates a second room.
 - `code` asks for a code of 4 to 16 letters and digits. If another room of the application has it, the answer is CODE_TAKEN.
 - An access key goes into the `Authorization` header as `Bearer ck_…`. It is needed for reserved codes, and for creating rooms at all if the application says so. It must never be in a page that others can load.
 - LIMIT_REACHED means that an allowance of the application is used up. It is terminal, and also ends rooms that are running when the monthly allowance for delivered bytes is. RATE_LIMITED is about one client or address and worth retrying later. FORBIDDEN is a matter of settings: origin, closed creation, a reserved code.
@@ -227,7 +227,8 @@ These settle questions raised by [ADR 0001](decisions/0001-transport.md#resolve-
 
 - The relay decides in memory and commits in the background, one batch per room at a time. Changes made meanwhile go into the next batch together.
 - Nobody hears of a decision before it is stored. A frame that depends on a write waits for its commit, and so do later frames of that connection that report state. Live messages do not wait for the database unless something for the same connection already does, since order is kept.
-- After 5 s without a commit, durable operations get NOT_SAVED and connections that wait are closed. Their clients resume.
+- A new member of a group gets messages to it once the membership is stored. The end of a room is confirmed once it is deleted.
+- After 5 s without a commit, durable operations get NOT_SAVED and connections that wait are closed. Their clients resume. What cannot be refused, such as a player leaving, is stored later, and nobody is told before.
 - `welcome.durability` is `disk`.
 - Each batch names the epoch and the number of the batch before it. A repeated batch is recognized, and one from an overtaken process changes nothing.
 
@@ -238,7 +239,7 @@ These settle questions raised by [ADR 0001](decisions/0001-transport.md#resolve-
 **Limits and tenants**
 
 - An application belongs to one organization and starts closed. Its *plan* is a hard limit that the operator sets. Its *policy* is set by the owner and can only lower that.
-- The limits on rooms hold for any number of simultaneous requests, because they are checked in the transaction that creates the room. Delivered bytes are counted in memory, so the monthly limit can be passed by what is already queued for sockets.
+- The limits on rooms hold for any number of simultaneous requests, because they are checked in the transaction that creates the room. Delivered bytes are counted in memory, so the monthly limit can be passed by what is already queued for sockets. A frame counts when a socket's queue takes it, even if the client then disappears. Usage belongs to the UTC day in which it happens.
 - If usage cannot be recorded for 10 min, no new rooms are created. Running ones go on.
 - An application or key of someone else answers like one that does not exist.
 

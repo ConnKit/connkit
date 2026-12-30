@@ -46,8 +46,11 @@ export interface Store {
   /** Takes over every stored room by raising its epoch. */
   open(): StoredRoom[];
   create(room: RoomRecord, members: readonly MemberRecord[]): void;
-  /** All or nothing. Throws `Fenced`, before calling `change`, unless `authority` is the current one. */
-  write<T>(authority: Authority, change: (tx: Transaction) => T): T;
+  /**
+   * All or nothing. Throws `Fenced`, before calling `change`, unless `authority` is the current one. `required` is for what
+   * has happened already, such as a player leaving. A store that commits later takes that on however far it is behind.
+   */
+  write<T>(authority: Authority, change: (tx: Transaction) => T, required?: boolean): T;
   /** Forgets everything about a room, if it exists. Throws `Fenced` unless `authority` is the current one. */
   remove(authority: Authority): void;
   snapshot(session: string, kind: SnapshotKind): SnapshotRecord | undefined;
@@ -56,8 +59,8 @@ export interface Store {
   submitted(session: string, collection: string, member: string): ResponseRecord[];
   /** Those with `after < seq <= until`, in order. */
   responses(session: string, collection: string, after: number, until: number, limit: number): ResponseRecord[];
-  /** Runs `then` once everything written for this room so far is committed: at once, if it already is. Never if the room is lost. */
-  settled(session: string, then: () => void): void;
+  /** Runs `then` once everything written for this room so far is committed: at once, if it already is. Never if the room is lost. Returns what cancels it. */
+  settled(session: string, then: () => void): () => void;
   /** For a store that commits later. `lost` hears of a room whose accepted writes were refused: another process owns it by now. */
   watch?(lost: (session: string) => void): void;
   close(): void;

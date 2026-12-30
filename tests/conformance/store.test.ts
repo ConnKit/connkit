@@ -27,6 +27,7 @@ storeContract("journal", () => {
   const store = () => new JournalStore({ clock, loaded: database.load(), backend: database.backend(clock) });
   return {
     store: store(),
+    flush: () => clock.advance(1_000),
     reopen: async () => {
       clock.advance(1_000);
       return store();

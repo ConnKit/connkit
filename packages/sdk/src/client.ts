@@ -207,11 +207,14 @@ export function createClientOn<A extends AppEvents>(platform: Platform, options:
   }
 
   return {
-    host({ maxPlayers, code, accessKey } = {}) {
+    async host({ maxPlayers, code, accessKey } = {}) {
       const key = nonce(32);
-      return claimed(key, () => post(roomsPath(appId), {
+      const room = await claimed(key, () => post(roomsPath(appId), {
         key, ...(maxPlayers === undefined ? {} : { maxPlayers }), ...(code === undefined ? {} : { code }),
       }, TIMEOUT_MS, accessKey === undefined ? undefined : `Bearer ${accessKey}`));
+      // The first welcome was lost, and the relay takes this for a host who came back. There is nothing to restore yet.
+      if (room.status === "restoring") await room.ready({ restart: true });
+      return room;
     },
     async join(input) {
       const code = normalizeCode(input);

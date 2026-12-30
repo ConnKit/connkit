@@ -54,7 +54,12 @@ export class Sockets {
 
   /** A ticket is a promise of a socket, so allocation stops before the promise cannot be kept. */
   get full(): boolean {
-    return this.count + this.#options.relay.stats.tickets >= this.#limit;
+    return !this.fits(0);
+  }
+
+  /** Whether there is room for one more besides `promised`, which have no ticket yet. */
+  fits(promised: number): boolean {
+    return this.count + this.#options.relay.stats.tickets + promised < this.#limit;
   }
 
   get queuedBytes(): number {

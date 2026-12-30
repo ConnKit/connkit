@@ -13,7 +13,12 @@ const first = { session: "s1", epoch: 1, generation: 1 };
 const host = { id: "host", secrets: ["#h"], groups: [] };
 
 /** `reopen` waits for every commit and returns the store as the next process finds it, with the same content. */
-export type Subject = { store: Store; reopen(): Promise<Store> };
+export type Subject = {
+  store: Store;
+  reopen(): Promise<Store>;
+  /** Commits what was written, for a store that does that later. */
+  flush?(): unknown;
+};
 
 /** What the relay relies on, whatever the store. */
 export function storeContract(name: string, create: (t: TestContext) => Subject | Promise<Subject>): void {
@@ -94,6 +99,20 @@ export function storeContract(name: string, create: (t: TestContext) => Subject 
     assert.equal(store.submitted("s1", "c1", "p1").length, 3);
     store.write(first, (tx) => tx.removeResponses("c1"));
     assert.deepEqual([store.responses("s1", "c1", 0, 9, 9), store.submitted("s1", "c1", "p0")], [[], []]);
+  });
+
+  test(`${name}: responses can be replaced by others in one write`, async (t) => {
+    const { store, reopen, flush } = await create(t);
+    store.create(room("s1"), [host]);
+    const replace = (data: string) => store.write(first, (tx) => {
+      tx.collection(collection("c1"));
+      tx.removeResponses("c1");
+      tx.respond("c1", { seq: 1, member: "p1", submission: "x", data, at: 0 });
+    });
+    replace("1");
+    await flush?.(); // So that the next one is a commit of its own.
+    replace("2");
+    assert.deepEqual((await reopen()).responses("s1", "c1", 0, 9, 9).map(({ data }) => data), ["2"]);
   });
 
   test(`${name}: removing a room removes everything of it and nothing else`, async (t) => {
