@@ -1,0 +1,192 @@
+# ConnKit — Host-authoritative multiplayer platform
+
+Proposed technical specification • Draft 2 • npm scope `@connkit`
+
+[Implementation plan and release gates](implementation-plan.md)
+
+## 1. Product contract
+
+A developer publishes two static pages. One creates a room and runs the experience. The other accepts a code or QR link and sends inputs from phones. Both use the same framework-independent SDK. A new application requires no relay deployment. The developer can also host from a native client or trusted process.
+
+The host decides who won, which inputs are valid, what to render, and what to save. The platform owns identity, admission, routing, ordering, connection health and recovery. It validates envelopes and limits payload size. Ordinary event data stays opaque. Opt-in collections expose only the fields required by their declared response policy. The host is trusted by the application. A malicious host can cheat. A participant can send arbitrary data, even with typed SDKs.
+
+The initial workload is dozens of people in one venue. A separate audience profile targets thousands. Continuous physics, deterministic simulation, voice/video transport, exactly-once gameplay and automatic election of an arbitrary participant are outside scope.
+
+| Capability | First delivery |
+| --- | --- |
+| Static frontends, app-scoped codes, private replies, broadcast, presence, resume, clock, local relay | M1–M2 |
+| Host checkpoints, adoption, groups, public snapshot, React bindings | M3 |
+| Managed apps, ephemeral custom codes, reservations, metering, optional sandbox | M4 |
+| Multiple nodes, recovery and commercial service | M5–M6 |
+| [Audience collections](audience.md), pull-based results and optional gateways | M3 prototype, M7 scale |
+
+All numerical defaults below are proposed test inputs. Public limits and reliability commitments require measurements.
+
+## 2. Developer contract
+
+Install `@connkit/sdk` for framework-independent clients and optionally `@connkit/react` for React bindings. The endpoint defaults to the managed service in a published SDK. Local examples use the origin serving the frontends.
+
+```ts
+import { createClient } from "@connkit/sdk";
+
+type Quiz = {
+  input: { buzz: { round: number; id: string } };
+  output: { open: { round: number; at: number }; accepted: { id: string } };
+};
+
+const app = createClient<Quiz>({ appId: "quiz", endpoint: location.origin });
+const room = await app.host({ maxPlayers: 48 });
+room.on("buzz", (player, input, timing) => {
+  // Application validates the round, deduplicates IDs and decides the winner.
+  player.send("accepted", { id: input.id });
+});
+room.broadcast("open", { round: 1, at: room.clock.now() + 500 });
+```
+
+On the separate participant page, construct the same client and join with the displayed code.
+
+```ts
+const player = await app.join(code);
+player.on("open", ({ round, at }) => {
+  player.clock.at(at, () => enableButton(round));
+});
+function onPress(round: number) {
+  player.send("buzz", { round, id: crypto.randomUUID() });
+}
+```
+
+Production examples must handle late schedules and unsynchronized clocks. The SDK exposes those states explicitly. The example UUID helper requires a secure browser context. Ship a LAN-compatible input ID helper using session-local counters and a connection nonce.
+
+| Surface | Semantics |
+| --- | --- |
+| app.host(options?), app.join(code), app.adopt(code, credential) | Resolve after welcome. Host creation activates the empty room. Adoption returns a restoring host. |
+| room.code, sessionId, players, onJoin, onPresence, onLeave | Host reads initial roster from welcome. A resumed identity changes presence without a second join. |
+| player.send, room.broadcast, room.group(name).send | Host targets a member, all participants or a host-managed group. No implicit host echo. |
+| room.addToGroup, removeFromGroup, kick, close | Host only. Kick revokes resume rights. Fresh anonymous re-entry requires separate admission policy. |
+| participant.send, leave, onHostChange | Inputs route only to the current active host. Explicit leave releases membership. |
+| clock.now(), clock.at(), connection.stats | Shared by both roles. Expose synchronization health, clock epoch and cancellation. |
+| checkpoint, getCheckpoint, setState, ready | Host-only writes and recovery. Participants can read only the public snapshot. |
+
+Listeners return unsubscribe functions. Closing disposes timers and callbacks. Ordinary sends return local enqueue status and can fail immediately with DISCONNECTED, PAUSED or BACKPRESSURE. They never imply remote execution. Durable operations return promises resolved by explicit acknowledgments. The React adapter subscribes to one SDK instance, survives effect remounts and never creates rooms during render.
+
+## 3. Room identity and lifecycle
+
+- Organization owns applications. Public app ID selects policy. Code lookup uses a unique pair of app ID and normalized code. Trim, uppercase and validate ASCII. Generate six random characters from an unambiguous alphabet, retry collisions atomically. Custom codes use 4–16 allowed ASCII letters or digits.
+- Every allocation creates a fresh opaque session ID. Credentials, state, group membership and counters bind to it. Never resume by code alone. Old expiry jobs conditionally delete only their own session.
+- An optional reservation protects a code across sessions. Only an authorized owner can start that reserved room. Expiry frees active capacity and deletes temporary state while preserving the reservation.
+- A participant ID survives transport changes. A connection ID identifies one socket. Host generation changes on transfer or adoption. Owner epoch changes when a relay takes ownership. Clock epoch changes if the time base resets.
+
+| From | Trigger | Result |
+| --- | --- | --- |
+| Absent | Successful allocation | Pending for 30 s. Only the creator can activate. |
+| Pending | Host authenticates | Active. Publish joinability. |
+| Active | Host disconnect or missed heartbeat deadline | Suspended. Keep participants connected and reject live gameplay except submissions to existing collections. |
+| Suspended | Valid current host resumes or authorized adopter wins | Restoring. Return roster and checkpoint metadata. |
+| Active | Host approves transfer | Freeze inputs, commit final checkpoint and atomically switch generation. Enter restoring. |
+| Restoring | Host calls ready after resync | Active. Publish new snapshot before accepting inputs. |
+| Restoring | Restore connection lost or timeout | Suspended with original recovery deadline. Never resurrect prior credentials. |
+| Any live state | Explicit authorized close or expiry | Terminal. Notify sockets, revoke credentials and clean up. |
+
+Use relay-side heartbeats every 10 s with a 30 s liveness deadline. A healthy idle host keeps a room alive. Default suspension TTL is 15 minutes, configurable within policy. A failed adoption cannot extend it. A planned transfer starts its own recovery deadline. Participants have a 90 s reconnect grace period while active. During suspension retain already connected clients and allow valid resumes, reject new joins. Presence distinguishes online, disconnected and departed. Capacity counts disconnected seats until grace expires.
+
+## 4. Transport and protocol v1
+
+Use TypeScript on Node.js with standard WebSockets and JSON text frames. Start with ws behind a small adapter. Use HTTP for discovery and ticket issuance. Browsers, mobile runtimes and future engines need only HTTP, WebSocket, JSON and a monotonic clock. Keep published fixtures independent of TypeScript. Evaluate Colyseus against the same fixtures before committing to a runtime.
+
+| HTTP operation | Request | Success |
+| --- | --- | --- |
+| POST /v1/apps/{app}/rooms | options, idempotency key, optional authorization | sessionId, code, relay URL, creator ticket |
+| POST /v1/apps/{app}/joins | code, optional admission proof | sessionId, relay URL, participant ticket |
+| POST /v1/sessions/{id}/resume | resume credential | current URL and replacement ticket |
+| POST /v1/apps/{app}/adoptions | code, recovery proof, expected session and generation | single-use claim ticket. Recheck authority at claim. |
+| POST /v1/sessions/{id}/transfers | current host proof, intended recipient | expiring single-use transfer grant |
+
+An authorized recovery lookup supplies expected session and generation before confirmation. Scope idempotency keys to a caller and operation. A retry returns the same allocation with a fresh ticket only after validating the original caller. Never return credentials from a public code lookup.
+
+Connect to the returned endpoint over WSS. Send hello within five seconds. Keep credentials out of query strings. Bind one socket to one session. Example frames, abbreviated IDs shown.
+
+```json
+{"v":1,"op":"hello","ticket":"opaque-ticket"}
+{"v":1,"op":"welcome","session":"s1","role":"participant","id":"p7","generation":3,"epoch":2,"clockEpoch":"c2","resume":"opaque-secret","status":"active"}
+{"v":1,"op":"send","event":"buzz","data":{"round":4,"id":"p7-8"}}
+{"v":1,"op":"message","from":"p7","event":"buzz","data":{"round":4,"id":"p7-8"},"epoch":2,"seq":91,"receivedAt":24005,"estimatedSentAt":23982,"uncertaintyMs":10}
+{"v":1,"op":"send","to":{"member":"p7"},"event":"accepted","data":{"id":"p7-8"}}
+{"v":1,"op":"error","requestId":"r9","code":"STALE_HOST","retryable":false}
+```
+
+- The relay derives sender, role and session from the binding. Reject participant targets and forged metadata. Host targets exactly one of member, group or all. Validate membership within the session before dispatch.
+- Separate platform operations from application event names. For an ordered time marker, the host sends mark with requestId, clockEpoch and deadline in relay milliseconds. The owner emits marked with the last accepted sequence after processing all inputs received through that deadline. Use the same serial dispatch queue and reject stale epochs. Control frames include presence, hostStatus, group, kick, close, ping, pong, state, checkpoint, ready, ack and error. Mutations carry requestId. Reject unsupported major versions and unknown operations. Ignore optional additive fields.
+- Enforce frame limits before parsing, validate shapes at runtime and disable compression initially. Proposed limits are 16 KiB per event, 64 bytes per event name, 256 KiB per snapshot, 20 inputs/s per participant with burst 40. Apply aggregate byte and fan-out budgets as well.
+- One room owner serializes accepted inputs and assigns sequence numbers per owner epoch. Standard rooms preserve receipt order on a healthy connection. No replay after reconnect. A queued frame may be lost. Use application action IDs and acknowledgments for important actions. Never automatically resend a buzz.
+- Bound each outgoing queue by bytes and age. Coalesce replaceable snapshots only. Disconnect a slow consumer at 512 KiB or 2 s backlog and require resync. Signal host congestion and pause admission before exhausting memory.
+- Retry temporary failures with jittered exponential delays from 250 ms to 8 s. Refresh endpoint on owner change. Stop on EXPIRED, KICKED, STALE_HOST, INVALID_CREDENTIAL or VERSION_UNSUPPORTED. Surface FULL, RATE_LIMITED and HOST_AWAY with retry hints. Never silently replace a failed host resume with participant access.
+
+## 5. Time and fairness
+
+Use monotonic milliseconds relative to a relay clock epoch. Each peer exchanges four timestamps. Given client send t1, relay receive t2, relay reply t3 and client receive t4, estimate network RTT as (t4 − t1) − (t3 − t2) and relay offset as ((t2 − t1) + (t3 − t4)) / 2. See [RFC 5905, section 8](https://www.rfc-editor.org/rfc/rfc5905.html#section-8).
+
+Take eight startup samples. Discard negative or stale results. Use median offset of the lowest-delay three samples in a rolling window, report RTT, jitter, sample age and estimated uncertainty. Refresh every 10 s with jitter. Mark unsynchronized after 30 s without a usable sample, on foreground resume or clock epoch change. Cancel old schedules on epoch change. Recompute remaining delay when timers fire. Report lateness to the caller. Browser rendering and input dispatch introduce additional error.
+
+For compensation the relay initiates its own probes and measures elapsed time without trusting client timestamps. Maintain a rolling low-delay baseline per connection. Expose nullable estimates to the host. The relay never selects winners.
+
+1. Host announces a future opening in shared room time, initially 500 ms ahead. Each device enables locally at the deadline. Late or unsynchronized devices show a warning. The app decides whether to restart the round.
+2. Freeze per-player baseline estimates before the round. Reject stale rounds, duplicate actions and inputs received before opening. Rank by relay receipt by default.
+3. Optional compensated mode subtracts half the frozen RTT capped at 75 ms. Clamp estimated presses to the opening instant. Use one policy for all entrants. If baselines are missing, use arrival order for the whole round or recalibrate first.
+4. Collect candidates for at least the compensation cap after the first relay receipt, initially 100 ms. For deterministic closure use an ordered relay time marker on the same input stream after the deadline. A host-local timer alone cannot prove all earlier inputs arrived. Break ties by sequence or declare a tie within application tolerance.
+5. On interruption or clock change void the unsettled round. Preserve finalized winners in checkpoints.
+
+RTT/2 assumes symmetric paths. Unequal routes, delayed replies and client manipulation can bias results. Report observed arrival and estimated timing separately. Never claim physical press order. Competitive venues should test wired/LAN options and define tie rules.
+
+## 6. Recovery and durable state
+
+Store public snapshots separately from private host checkpoints. Each record includes session, kind, revision, host generation, application schema version, saved time and opaque JSON. Replace atomically with expected revision. Serialize checkpoint writes with authority changes. Acknowledge only after the configured store commits. Advertise memory-only durability explicitly. Use SQLite for persistent LAN mode and PostgreSQL for hosted durable records.
+
+Issue a separate revocable recovery credential to the creator on opt-in. An operator can provision it on a second device through a single-use grant. The participant QR must never contain recovery authority. No automatic promotion. An active host must approve a transfer unless an explicit privileged takeover policy is enabled.
+
+At claim, atomically check deadline, credential, current generation, owner epoch and permitted status. Consume the grant, increment generation, invalidate old host credentials and freeze routing. Reject stale sockets on every privileged operation, including queued writes. Return the last committed checkpoint and current roster to the winner only. A duplicate request must be recoverable by the same claimant after a lost response. The new host validates schema, reconciles absent players, rebuilds public state and calls ready. With incompatible or absent state, require explicit restart or close. Never silently initialize a fresh game.
+
+Recovery can lose actions since the last checkpoint. For consequential results commit before broadcasting confirmation. Store remaining durations or explicit pause policy instead of persisting process-local clock readings. On expiry remove secrets and snapshots promptly and document backup retention before public launch.
+
+## 7. Deployment and ownership
+
+| Component | Local / open source | Managed service |
+| --- | --- | --- |
+| SDK, React adapter, protocol, fixtures | Same artifacts | Same artifacts |
+| HTTP discovery and relay | One process, optional static directory | Stateless API plus regional relay pools |
+| Metadata and snapshots | Memory or SQLite | PostgreSQL |
+| Discovery acceleration | In-process index | Redis cache and node health |
+| Operations | CLI and local metrics | Tenant dashboard, quotas, billing, orchestration |
+
+For LAN, serve host and participant assets at separate paths on the same origin as discovery. Derive the socket scheme from the page. Print a reachable LAN URL and participant QR. Bind externally only by explicit configuration. Ship assets locally with no cloud dependency. Test access point isolation, device permissions, captive portals and WAN loss. Use trusted HTTPS/WSS for sensitive deployments. Plain HTTP on an isolated test LAN exposes credentials and limits browser features. Never downgrade cloud connections automatically.
+
+### Managed data model
+
+| Record | Key and invariants |
+| --- | --- |
+| organization, application | Tenant ownership, public app ID, policy version, allowed origins, plan |
+| code_slot | Unique (appId, code), optional reservation owner, nullable current session |
+| session | Session ID, status, owner node, owner epoch, lease deadline, host generation, recovery deadline, capacity |
+| member | Session and participant ID, resume verifier, expiry, revocation, connection version |
+| grant | Purpose, session, generation, verifier, expiry, consumed time |
+| snapshot | Session and kind, revision, schema, generation, data, saved time |
+| usage_bucket | Tenant, app, node, boot ID, interval and sequence, deduplicated counters |
+
+Choose the least-loaded eligible node in a region near the venue or host. Allocate the code and session transactionally. Cache directory entries with epochs. Direct all sockets in a standard room to its owner. Keep ordinary messages in memory. Redis is disposable. Never use a stale cache entry as proof of authority.
+
+Use one transactional authority for ownership and generation, initially PostgreSQL. Renew a proposed 15 s lease every 5 s. A node must stop forwarding before its conservative local deadline if renewal fails, including after process suspension. Check expiry on dispatch. A replacement waits for authoritative expiry, then increments the epoch transactionally. Bound clock drift and renewal delay in testing. If safety cannot be established, pause. Route adoption through the current owner or wait for fencing. No concurrent owners may accept gameplay.
+
+On owner loss, rediscover, reconnect and rebuild membership from credentials and durable records. Reset clock epoch. Host republishes groups and snapshots before ready. Do not replay pending inputs. During rolling deploys stop new allocations, drain existing rooms and force a controlled resync only at a declared deadline. API loss may block new joins. Database loss eventually pauses rooms when leases expire.
+
+### Audience profile
+
+Use [audience collections](audience.md) for votes and buffered inputs. The host pulls results on demand. Keep ordinary live messages available for low-volume interactions. Benchmark one owner first. For thousands, offer summary presence, bounded input batches with original identity and timing, and fan-out of one shared encoded payload. At 5,000 participants a 1 KiB broadcast costs about 4.9 MiB of payload. Ten broadcasts per second approach 49 MiB/s before overhead. Budget by delivered bytes and monitor host processing time.
+
+Only add gateways if measurements justify them. Gateways authenticate sockets, apply limits and fan out once per local subscriber. A coordinator sequences routed inputs and owns the host connection. Gateway delay changes arrival fairness. Disable compensated ranking across gateways until clocks, ordering and completion markers are validated. A partitioned gateway must stop accepting events and resync clients. ConnKit can count declared choice IDs. The host owns scoring, presentation and winner selection.
+
+## 8. Tenant controls and observability
+
+Public IDs ship in static bundles. Public creation is explicitly enabled per app with hard caps. Origin checks help browser deployments but do not authenticate a developer. Require separate authorization for reserved codes, privileged administration and billing changes. Optional sandbox uses short lifetimes and isolated quotas. A universal join page would need a global alias or app selector because codes can collide. Only redirect to verified application routes.
+
+Use short-lived, single-use tickets and purpose-bound credentials from standard libraries. Rotate resume secrets on successful rebind with idempotent retry handling. Revoke prior sockets. Keep host credentials out of shared storage by default. Apply creation, lookup, connection, input and egress limits per tenant and session. Account for venue NAT when setting IP limits. Do not log raw codes, credentials, message contents or private snapshots.
+
+Measure allocation and join latency, reconnect success, relay processing percentiles, queued bytes, event loop lag, lease renewals, snapshot failures, clock uncertainty and egress. Avoid participant IDs as metric labels. Meter connection seconds, peak concurrency, accepted messages and delivered bytes. Persist usage batches locally until acknowledged, deduplicate on ingest and reconcile before charging. If metering fails, alert and cap new allocations according to policy. Preserve running events where safe. Final pricing, retention periods, license and commercial SLA remain open.

@@ -1,0 +1,130 @@
+# ConnKit implementation plan
+
+[Technical specification](specification.md) · [Audience collections](audience.md)
+
+## Scope and repository boundary
+
+Leave LGS operational. Build the platform in a new workspace when implementation starts. Use pnpm, Turborepo and TypeScript with separate public artifacts and hosted services. Scope every npm package under `@connkit`. Publish `@connkit/sdk`, `@connkit/react`, `@connkit/protocol` and `@connkit/server` (local CLI). Keep internal packages private.
+
+| Location | Responsibility |
+| --- | --- |
+| packages/protocol | Versioned envelopes, runtime validators, JSON fixtures, error registry |
+| packages/core | Room state machine, authority checks, quotas, ordered dispatch, injected clock and storage ports |
+| packages/sdk | Typed host and participant APIs, discovery, reconnect and clock |
+| packages/react | Provider, roster and event hooks |
+| packages/store-memory, packages/store-sqlite | Local persistence implementations |
+| apps/local | Open-source CLI, static assets, discovery and single relay |
+| examples/buzzer, voting, cards | Independent static apps with no server modules |
+| hosted/api, relay, dashboard, usage | Managed allocation, relay runtime, operator tools and accounting |
+| tests/conformance, faults, load | Cross-runtime fixtures, failure injection and reproducible traffic |
+
+Keep dependency direction toward protocol and core. The SDK cannot import server packages. Local builds must install and run without hosted code or credentials. Decide separate public/private repositories before external contributions.
+
+## M0 — Validate the transport decision
+
+1. Capture minimal hello, welcome, input, targeted response, broadcast and rejection fixtures. Define a fake monotonic clock and deterministic ID generator for tests.
+2. Run the same three-browser buzzer scenario with a thin ws adapter and a custom Colyseus room. Include a plain WebSocket client, reconnect after Wi-Fi loss, authenticated private reply and relay timestamps. Record any required translation layer.
+3. Compare client bundle size, setup steps, protocol ownership, LAN packaging, per-room overhead, recovery work and operational dependencies. Record hardware, versions, raw traces and rationale in an architecture decision record. Include Durable Objects as a managed alternative if operating a cluster becomes the main constraint.
+
+**Gate** — Choose the smallest implementation satisfying static pages, directed routing, transport-independent fixtures and offline operation. The working assumption is ws. Document any incompatible requirements before freezing v1.
+
+## M1 — Ship the first local vertical slice
+
+| Change | Deliverable | Verification |
+| --- | --- | --- |
+| 1 | Workspace, strict TypeScript, CI, fixtures and protocol validators | Reject malformed frames and unsupported versions. Parse fixtures outside TypeScript. |
+| 2 | Pure room reducer, code index, lifecycle timers and in-memory grants | Race two creates for one code. Expire and reuse it. Reject old tickets. |
+| 3 | HTTP create/join, WebSocket hello, roster, role checks and message routing | Host plus two clients. Verify private payload isolation and accurate sender identity. |
+| 4 | SDK, typed events, localized errors and unsubscribe semantics | Type tests reject wrong-direction events. Runtime tests handle invalid data. |
+| 5 | Local CLI, static paths, QR join and minimal buzzer | Start offline on a laptop. Join from two real phones with no external assets. |
+
+**Gate** — A new developer can run a static buzzer from a clean checkout using documented commands. Target five minutes after prerequisites. The relay contains no quiz imports. Include explicit socket and memory limits before exposing LAN mode.
+
+## M2 — Make live interaction dependable
+
+- Add heartbeat, grace periods, resume rotation, duplicate-socket fencing and cancellation on leave. Separate terminal and temporary failures. Test mobile sleep, tab restoration and repeated network changes.
+- Implement clock sampling, estimator, epochs, scheduling and relay timing metadata. Add ordered time markers. Build a fake network supporting asymmetric paths, jitter, stalls and reconnects.
+- Implement arrival and compensated policies in the buzzer example. Add round IDs, frozen baselines, bounded compensation, ties, late opening feedback and void-on-disconnect.
+- Build voting with static pages and host-local counting. Run both apps simultaneously with identical codes under different app IDs.
+- Instrument queue depth, drops, relay delay and per-client timing quality. Verify slow sockets cannot grow memory without bound.
+
+**Gate** — Replay a saved input trace deterministically. Inject a delayed input that changes the winner before the marker. Verify an input after closure cannot change it. Show measured skew separately from estimated RTT. No queued buzz is replayed after reconnect.
+
+## M3 — Recover an event on a second device
+
+1. Implement revisioned public snapshots and host-only checkpoints against memory and SQLite. Add migration and restart tests. Document when an acknowledgment implies disk persistence.
+2. Implement grants, adoption, transfer, restore timeout, roster reconciliation and ready. Use compare-and-swap on owner epoch, generation and revision. Test concurrent adopters, lost acknowledgments and stale queued writes.
+3. Add host-managed groups and the private card example. Test group revocation and verify participant captures contain no host secrets or other hands.
+4. Add React bindings and test mount/unmount cycles. Publish a local deployment guide with Wi-Fi and certificate troubleshooting.
+
+5. Prototype collections in memory and SQLite. Convert the M2 voting example to choice totals and add a free-text example using cursor pages. Test targeting, duplicate retries, close races and adoption against the [collection contract](audience.md). Capture host traffic with both input paths.
+
+**Gate** — Disconnect host A mid-round, restore host B from the last committed checkpoint, keep phones connected, reject A on return and finish the event. Repeat after a server restart with reconnection. Demonstrate clear failure for an incompatible checkpoint.
+
+## M4 — Managed private beta
+
+- Add PostgreSQL migrations, tenant ownership, application settings, policy editor, code reservations and scoped authorization. Provision single-node hosted discovery over TLS.
+- Implement hard creation and egress caps, public app mode, secret rotation, revocation and audit events. Test attempts to cross tenant and session boundaries. Add anonymous sandbox only after cost caps work.
+- Add durable usage batches, duplicate detection, daily rollups and a read-only dashboard. Run shadow invoices against synthetic known traffic. No payment collection.
+- Build deployment, backup restore, incident response, credential rotation and snapshot deletion runbooks. Document customer-visible data retention and limitations.
+
+**Gate** — Deploy two static apps on independent origins. Verify accounting isolation, concurrent same-code sessions, no private keys in bundles and bounded anonymous use. Restore a backup in staging.
+
+## M5 — Multi-node operation
+
+- Add draining, health reporting, node selection, lease renewal, stale directory recovery and redirect-safe discovery. Start with two relays in one region. Add Redis only where measured lookup pressure warrants it.
+- Inject process kill, long pause, database outage, cache loss, stale routing and a partition between owner and authority. Verify old sockets cannot send after fencing. Track room downtime and lost uncommitted actions.
+- Exercise backward-compatible rolling upgrades with two adjacent SDK versions. Migrate schema additively, retain the old reader through rollback and remove obsolete fields in a later release.
+
+**Gate** — No overlapping accepted ownership in fault traces. Reconnect to a replacement node without re-entering codes. Demonstrate graceful shutdown and rollback. Publish measured recovery time and persistence boundaries.
+
+## M6 — Commercial readiness
+
+Choose subscription and event-pass experiments using measured cost per room-hour and delivered GiB. Add entitlement reconciliation, signed billing notifications, idempotent processing, spend alerts and cancellation handling. Test billing outages and duplicate notifications. Keep existing sessions alive through ordinary plan changes. Finalize licensing, package provenance, tenant deletion, support procedures and service limits before charging.
+
+**Gate** — Reconcile test invoices to usage fixtures, demonstrate a hard spend cap, complete a support recovery drill and obtain explicit approval for public pricing and launch.
+
+## M7 — Audience scale
+
+1. Add the managed collection store and run identical concurrency tests across adapters. Verify expiry, failover, quota accounting and stale-owner rejection. Measure storage per response.
+2. Add summary presence and disable unsolicited input in collection-only sessions. Test targeted delivery and host recovery with a partially consumed cursor.
+3. Benchmark one owner before distributing a room. Test a 5,000-member synchronized vote, including browser rendering and host processing. If a single owner fails the target, identify the limiting CPU, network, memory or host workload. Prototype gateways only for measured relay bottlenecks. Partition tests must include incomplete input windows and gateway loss. Advertise validated limits per profile.
+
+## Verification matrix
+
+These are proposed engineering targets for a declared test environment, not measured results. Store scenario definitions, seeds, commit, runtime, CPU, RAM, network limits and raw percentiles with each run.
+
+| Scenario | Workload | Initial pass criterion |
+| --- | --- | --- |
+| Standard | 50 rooms × 40 phones, 1 input/s each, 2 broadcasts/s per room, 256 B payloads, 30 min | p99 ingress-to-enqueue below 10 ms excluding network, no unbounded queues |
+| Venue burst | 100 phones press within 100 ms, 100 rounds | Each accepted ID scored once at most, deterministic decisions from trace |
+| Clock | Symmetric 20–100 ms RTT with ±5 ms jitter and foreground clients | Simulated p95 scheduling error below 20 ms after warmup. Report physical device skew separately. |
+| Biased network | 10 ms upstream, 90 ms downstream, then reverse | Expose error and degraded confidence. No guarantee of physical order. |
+| Reconnection | Drop 25% of sockets for 15 s | Same IDs, no duplicate joins, no stale inputs |
+| Adoption | Two simultaneous claims and late original host | Exactly one writer, no leaked checkpoint |
+| Owner failure | Kill owner during active traffic | Target p95 resume within 30 s with healthy database and replacement capacity |
+| Audience | Ramp to 1k, 2.5k, 5k. Submit one 128 B vote each over 2 s | Account for all accepted inputs, verify zero unsolicited response frames to host, record p99 submit acknowledgment and result-read latency and peak memory, report sustainable ceiling |
+| Soak | Repeat create, join, expire and reuse for 8 h | No accumulating timers, stale slots or unbounded retained heap |
+
+Run deterministic unit and protocol tests per change. Run browser integration on merge, fault and load suites before each beta, and real iOS Safari and Android Chrome checks before releases. Treat cross-room delivery, leaked credentials, double host authority or silently lost acknowledged checkpoints as release blockers.
+
+## LGS migration pilot
+
+Use LGS as a consumer after M3. No production cutover is required to prove the SDK.
+
+| Existing code | Migration experiment |
+| --- | --- |
+| [Server wiring](https://github.com/ZekNikZ/live-game-system/blob/76e5682579db57d2125f0a0ef2401e081c571758/apps/server/src/index.ts) | Run the new relay separately. Keep legacy modules intact. |
+| [Socket auth](https://github.com/ZekNikZ/live-game-system/blob/76e5682579db57d2125f0a0ef2401e081c571758/apps/server/src/modules/socketAuth.ts) | Map controller to authorized host and players/displays to participants. Verify display permissions separately. |
+| [React provider](https://github.com/ZekNikZ/live-game-system/blob/76e5682579db57d2125f0a0ef2401e081c571758/packages/lib/socket.tsx) | Introduce an application adapter for presence, typed events and recovery. Keep notifications in LGS. |
+| [Voting](https://github.com/ZekNikZ/live-game-system/blob/76e5682579db57d2125f0a0ef2401e081c571758/packages/module-voting/server.ts) | Compare host counting with ConnKit choice collections. Keep display updates in the host. Preserve durable result export in an application-owned service where required. |
+| [QR controls](https://github.com/ZekNikZ/live-game-system/blob/76e5682579db57d2125f0a0ef2401e081c571758/apps/server/src/modules/socketQR.ts) | Publish QR visibility and placement as application display state. |
+
+Pilot one test event behind a per-session transport flag. Compare final totals, private delivery, reconnect behavior and operator steps against a recorded legacy scenario. Never accept live votes through both systems simultaneously. Roll back by starting the next session on the legacy path. Do not retire server modules until parity and recovery are demonstrated.
+
+## Decisions to revisit
+
+- Before implementation, select repository location and confirm transport through M0.
+- Before publishing, verify control of the npm organization, choose a domain and select an open-source license.
+- Before private beta, validate recovery credential UX, data retention, threat model and practical limits.
+- Before audience launch, decide whether universal join routing, native bindings or multiple regions are justified by pilots.
