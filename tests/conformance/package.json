@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --test --test-timeout=20000 --test-force-exit *.test.ts && python3 -I fixtures.py"
+    "test": "node --test --test-timeout=20000 *.test.ts && python3 -I fixtures.py"
   },
   "devDependencies": {
     "@connkit/core": "workspace:*",

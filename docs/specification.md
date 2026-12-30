@@ -138,7 +138,33 @@ These settle questions raised by [ADR 0001](decisions/0001-transport.md#resolve-
 - The [error registry](../packages/protocol/src/errors.ts) lists every code. A client treats an unknown one as a general failure and trusts its `retryable` flag.
 - `relayUrl` may be relative to the discovery endpoint. The client then derives ws or wss from the endpoint and refuses to go from https to ws. A relay may return `joinOrigin`, the origin participants should use when it differs from the host's.
 
-Until resume arrives in M2, a closed socket ends the membership. A lost host ends the room.
+### Rules fixed in M2
+
+[`recovery.json`](../packages/protocol/fixtures/recovery.json) is normative where it covers a case. [Results and limitations](results/m2.md) are recorded separately.
+
+**Resume**
+
+- `welcome` carries `resume`, a secret for `POST /v1/sessions/{id}/resume` with body `{"credential": "…"}`. The answer is a new ticket. An unknown or ended session gives EXPIRED, a wrong secret INVALID_CREDENTIAL.
+- Each welcome brings a new secret. The one used to get there keeps working until the client's next frame, so a lost welcome costs nothing. Clients must send a frame, normally `ping`, right after `welcome`.
+- A member has one unused ticket at a time. Tickets from a secret that has been replaced are refused. A refused ticket is temporary for a client. Only a refused secret is final.
+- A second socket for a member replaces the first at once, even if that one still looks alive. The old one gets REPLACED, which is terminal, so two tabs cannot take a seat from each other in turns.
+- Leaving, being kicked and the end of the room revoke secrets and tickets and cancel timers. A client that wants to leave while disconnected resumes briefly to say so.
+- A returning host goes straight to `active`. `restoring` and `ready` arrive with checkpoints in M3.
+
+**Presence and suspension**
+
+- `presence` states are `online`, `disconnected` and `departed`. `online` can repeat without `disconnected` in between. The member then has a new socket and may have missed messages. The host's `roster` lists `{member, state}`.
+- `hostStatus` tells participants `active` or `suspended`, and `active` can repeat for the same reason. While suspended, inputs and joins get HOST_AWAY. A message to a disconnected member gets MEMBER_AWAY.
+- Grace periods do not run out while the host is away. They start again, in full, when it returns.
+- The relay drops a socket that has been silent for 30 s. It sends WebSocket pings, which every client library answers by itself. The SDK pings every 2 s and treats 4 s without any frame as a lost connection.
+
+**Time**
+
+- `welcome.at` is relay time, a first rough reading. The SDK's pings double as clock samples, so it samples more often than the 10 s in section 5.
+- The SDK's stated uncertainty is half the round trip of the slowest of the three samples used. That bounds the error from unequal paths.
+- Inputs to the host always carry `estimatedSentAt` and `uncertaintyMs`, which are null until the relay has three round trips from the sender's current socket. A host reads all baselines with `timing`.
+- `mark` is answered by `marked` once the relay's clock is past `deadline`. Inputs are stamped when they are dispatched, so every input after `marked` has `receivedAt` above `deadline`. Inputs before it may as well, so a host still compares the times. A deadline may be at most 60 s ahead, with 16 waiting. Markers end with the host's socket. Another clock epoch gives STALE_CLOCK.
+- An input that waited in a stalled connection counts from when the relay read it, not from when it was pressed.
 
 ## 5. Time and fairness
 

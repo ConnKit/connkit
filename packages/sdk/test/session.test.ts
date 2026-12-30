@@ -48,6 +48,8 @@ async function dial(t: TestContext, role: "host" | "participant", validate = {})
   const app = createClient<Loose>({ appId: "a", endpoint: "http://relay.test", validate });
   const entering = role === "host" ? app.host() : app.join("ABCDEF");
   entering.catch(() => {});
+  // Or its pings would keep the process alive.
+  t.after(() => entering.then((room) => ("close" in room ? room.close() : room.leave()), () => {}));
   await tick();
   return { entering: entering as Promise<any>, socket: FakeSocket.last };
 }

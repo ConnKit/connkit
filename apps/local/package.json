@@ -10,7 +10,7 @@
   "scripts": {
     "build": "node build.ts",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --test --test-timeout=20000 --test-force-exit test/*.test.ts"
+    "test": "node --test --test-timeout=20000 test/*.test.ts"
   },
   "dependencies": { "uqr": "catalog:", "ws": "catalog:" },
   "devDependencies": {

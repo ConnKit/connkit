@@ -54,6 +54,8 @@ Keep dependency direction toward protocol and core. The SDK cannot import server
 
 **Gate** — Replay a saved input trace deterministically. Inject a delayed input that changes the winner before the marker. Verify an input after closure cannot change it. Show measured skew separately from estimated RTT. No queued buzz is replayed after reconnect.
 
+**Status** — Implemented. The gate passes in simulation and in desktop Chromium, as [recorded](results/m2.md). Sleep and tab restoration still have to be tried on real phones, together with the open part of the M1 gate.
+
 ## M3 — Recover an event on a second device
 
 1. Implement revisioned public snapshots and host-only checkpoints against memory and SQLite. Add migration and restart tests. Document when an acknowledgment implies disk persistence.

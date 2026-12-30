@@ -9,7 +9,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --test --test-timeout=20000 --test-force-exit test/*.test.ts"
+    "test": "node --test --test-timeout=20000 test/*.test.ts"
   },
   "dependencies": { "@connkit/protocol": "workspace:*" },
   "devDependencies": { "@types/node": "catalog:", "typescript": "catalog:" }
