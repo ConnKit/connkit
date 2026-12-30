@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Buzzer</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="../style.css">
+</head>
+<body class="player">
+  <main>
+    <form id="form">
+      <label>Room code <input id="code" required minlength="4" maxlength="16" autocomplete="off" autocapitalize="characters" spellcheck="false"></label>
+      <label>Your name <input id="name" required maxlength="20" autocomplete="nickname"></label>
+      <button id="submit">Join</button>
+    </form>
+    <button id="buzz" hidden>BUZZ</button>
+    <p id="status" role="status"></p>
+  </main>
+  <script type="module" src="player.js"></script>
+</body>
+</html>
