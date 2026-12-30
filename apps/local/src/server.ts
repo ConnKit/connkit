@@ -69,7 +69,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
 
   const listener = (req: IncomingMessage, res: ServerResponse) => {
     handle(req, res).catch((error) => {
-      if (req.destroyed && !res.headersSent) return; // The client went away mid-request.
+      if (res.destroyed) return; // The client went away mid-request.
       console.error(error);
       if (res.headersSent) res.destroy();
       else answer(res, refusal("INTERNAL"));

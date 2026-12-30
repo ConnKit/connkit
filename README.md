@@ -119,6 +119,10 @@ function Lobby({ room }: { room: HostRoom<Quiz> }) {
 
 `useParticipant` does the same for a player page. `useSubscription` calls a function for each event while a component is mounted. Attach game logic inside `open` instead, where it misses nothing.
 
+### Choose a code
+
+`app.host({ code: "GALA" })` asks for that code instead of a random one, and rejects with `CODE_TAKEN` if another room has it. A managed service may demand an `accessKey` for that. Never put one into a page that others can load.
+
 ### Serve it
 
 `connkit serve <folder>` serves an app: `index.html` is the host page and `join/index.html` the player page.
@@ -136,6 +140,7 @@ function Lobby({ room }: { room: HostRoom<Quiz> }) {
 | [`packages/protocol`](packages/protocol) | Wire format, validators, error registry and [fixtures](packages/protocol/fixtures) for other languages |
 | [`packages/core`](packages/core) | Room state machine, codes, tickets and quotas, without any transport |
 | [`packages/store-sqlite`](packages/store-sqlite) | Keeps rooms on disk |
+| [`packages/transport`](packages/transport) | HTTP and WebSocket handling for servers |
 | [`packages/sdk`](packages/sdk) | Client for host and player pages |
 | [`packages/react`](packages/react) | React bindings |
 | [`apps/local`](apps/local) | The `connkit` command: relay and static files |

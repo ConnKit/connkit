@@ -4,7 +4,7 @@ import { APP_ID, HOST_RELAY_PATH, isObject, parseJson, RELAY_PATH, type Allocati
 export type Answer = { status: number; body: object };
 
 const STATUS: Partial<Record<ErrorCode, number>> = {
-  MALFORMED: 400, INVALID_CREDENTIAL: 401, NOT_FOUND: 404, HOST_AWAY: 409, STALE_HOST: 409, HOST_ACTIVE: 409, CODE_TAKEN: 409, EXPIRED: 410, TOO_LARGE: 413, INTERNAL: 500, FULL: 503,
+  MALFORMED: 400, INVALID_CREDENTIAL: 401, NOT_FOUND: 404, HOST_AWAY: 409, STALE_HOST: 409, HOST_ACTIVE: 409, CODE_TAKEN: 409, FORBIDDEN: 403, EXPIRED: 410, TOO_LARGE: 413, RATE_LIMITED: 429, LIMIT_REACHED: 429, INTERNAL: 500, FULL: 503,
 };
 export const refusal = (code: ErrorCode): Answer => ({ status: STATUS[code] ?? 400, body: { code } });
 
@@ -18,8 +18,11 @@ export function route(path: string): Route | undefined {
   return session === undefined ? undefined : { operation: "resume", id: session };
 }
 
-/** The JSON side of discovery, apart from HTTP. `full` tells whether a new seat could still get a socket. */
-export function discover(relay: Relay, target: Route, text: string, full: boolean, joinOrigin?: string): Answer {
+/**
+ * The JSON side of discovery, apart from HTTP. `full` tells whether a new seat could still get a socket. `session` is
+ * the ID for a new room if it has been recorded already.
+ */
+export function discover(relay: Relay, target: Route, text: string, full: boolean, joinOrigin?: string, session?: string): Answer {
   const body = parseJson(text);
   if (!isObject(body)) return refusal("MALFORMED");
   const { operation, id } = target;
@@ -43,7 +46,7 @@ export function discover(relay: Relay, target: Route, text: string, full: boolea
   if (operation === "rooms") {
     const { maxPlayers, key, code } = body;
     if (!(maxPlayers === undefined || typeof maxPlayers === "number") || !(key === undefined || isSecret(key)) || !(code === undefined || typeof code === "string")) return refusal("MALFORMED");
-    const created = relay.create(id, { maxPlayers, key, code });
+    const created = relay.create(id, { maxPlayers, key, code, session });
     if (!created.ok) return refusal(created.code);
     return { status: 200, body: { ...seat(created), code: created.code, ...reach } satisfies CreatedRoom };
   }
