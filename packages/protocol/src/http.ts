@@ -4,6 +4,7 @@ import { isObject } from "./json.ts";
 export const RELAY_PATH = "/v1/relay";
 export const roomsPath = (appId: string): string => `/v1/apps/${appId}/rooms`;
 export const joinsPath = (appId: string): string => `/v1/apps/${appId}/joins`;
+export const resumePath = (sessionId: string): string => `/v1/sessions/${sessionId}/resume`;
 
 export const APP_ID = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
 /** No 0/O, 1/I/L or U/V, which are easy to confuse on a projector. */
@@ -18,6 +19,7 @@ export function normalizeCode(code: string): string | undefined {
 
 export type CreateRequest = { maxPlayers?: number };
 export type JoinRequest = { code: string };
+export type ResumeRequest = { credential: string };
 export type Allocation = {
   sessionId: string;
   /** Absolute, or relative to the discovery endpoint. The client picks ws or wss to match the endpoint. */
