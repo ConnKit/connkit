@@ -105,3 +105,17 @@ test("after the page was away the clock is not trusted until it is measured agai
   sample();
   assert.equal(clock.status.synchronized, true);
 });
+
+test("an opening that was frozen past the clock's expiry is not called synchronized", () => {
+  let now = 0;
+  const timers: (() => void)[] = [];
+  const clock = new RelayClock({ now: () => now, after: (_: number, fn: () => void) => { timers.push(fn); return () => {}; } } as Platform);
+  clock.begin("c1", 1_000);
+  for (let i = 0; i < 3; i++) clock.sample(exchange(now, 0, 0));
+  timers.length = 0;
+  const fired: boolean[] = [];
+  clock.at(1_500, ({ synchronized }) => void fired.push(synchronized));
+  now = 40_000;
+  for (const run of timers) run();
+  assert.deepEqual([fired, clock.status.synchronized], [[false], false]);
+});

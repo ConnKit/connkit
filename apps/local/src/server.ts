@@ -90,6 +90,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
 
   const sockets = new WebSocketServer({
     noServer: true, maxPayload: LIMITS.frameBytes, perMessageDeflate: false,
+    autoPong: false, // Answered through the outbox, which has limits.
     ...{ closeTimeout: CLOSE_MS }, // Missing from @types/ws.
   });
   http.on("upgrade", (req, socket, head) => {
@@ -105,6 +106,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       if (!peer) return client.close(1013, "FULL");
       outboxes.add(outbox);
       client.on("message", (data, binary) => peer.receive(binary ? null : data.toString()));
+      client.on("ping", (data) => outbox.pong(data));
       client.on("pong", (id) => peer.pong(id.toString()));
       client.on("close", () => {
         outboxes.delete(outbox);

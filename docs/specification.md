@@ -155,7 +155,8 @@ These settle questions raised by [ADR 0001](decisions/0001-transport.md#resolve-
 
 - `presence` states are `online`, `disconnected` and `departed`. `online` can repeat without `disconnected` in between. The member then has a new socket and may have missed messages. The host's `roster` lists `{member, state}`.
 - `hostStatus` tells participants `active` or `suspended`, and `active` can repeat for the same reason. While suspended, inputs and joins get HOST_AWAY. A message to a disconnected member gets MEMBER_AWAY.
-- Grace periods do not run out while the host is away. They start again, in full, when it returns.
+- Grace periods do not run out while the host is away. They start again, in full, when it returns. Replacing a host that was still connected changes nothing for them.
+- A participant's `leave` and a host's `close` are exempt from the rate limit.
 - The relay drops a socket that has been silent for 30 s. It sends WebSocket pings, which every client library answers by itself. The SDK pings every 2 s and treats 4 s without any frame as a lost connection.
 
 **Time**

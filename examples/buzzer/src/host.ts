@@ -1,7 +1,7 @@
 import { renderSVG } from "uqr";
 import type { Player } from "@connkit/sdk";
 import { app, byId, describe, LATE_MS, type Buzzer } from "./game.ts";
-import { openRound, settled, step, type Round, type RoundEvent, type State, type Trace } from "./round.ts";
+import { matters, openRound, settled, step, type Round, type RoundEvent, type State, type Trace } from "./round.ts";
 
 /** Time for the announcement to reach every phone before the round opens. */
 const LEAD_MS = 500;
@@ -70,10 +70,12 @@ async function main(): Promise<void> {
     if (!state) return;
     const before = state;
     state = step(state, event);
-    if (events.length < SAVED_EVENTS || !state.refused) events.push(event);
+    if (events.length < SAVED_EVENTS || matters(before, event, state)) events.push(event);
     if (state.deadline !== undefined && before.deadline === undefined) {
       // A timer here could not tell whether an earlier press is still on its way. The relay's marker can.
-      room.mark(state.deadline).then(({ deadline }) => apply({ type: "marked", deadline }), () => apply({ type: "void", reason: "The connection was lost" }));
+      const { id } = state.round;
+      const about = (event: RoundEvent) => void (state?.round.id === id && apply(event)); // Another round may have begun.
+      room.mark(state.deadline).then(({ deadline }) => about({ type: "marked", deadline }), () => about({ type: "void", reason: "The connection was lost" }));
     }
     if (settled(state) && !settled(before)) finish(state);
   };

@@ -10,6 +10,9 @@ export type ErrorCode = RelayCode | keyof typeof LOCAL;
 /** Replacement text by code, for translation. Codes that are left out keep the English default. */
 export type Messages = Partial<Record<ErrorCode, string>>;
 
+/** `retryable` is the relay's word, which holds even for a code this version does not know. */
+export type ErrorDetails = ErrorOptions & { event?: string; retryable?: boolean };
+
 export class ConnKitError extends Error {
   override readonly name = "ConnKitError";
   readonly code: ErrorCode;
@@ -18,11 +21,11 @@ export class ConnKitError extends Error {
   /** The application event involved, when there is one. */
   readonly event?: string;
 
-  constructor(code: ErrorCode, messages: Messages = {}, options: ErrorOptions & { event?: string } = {}) {
+  constructor(code: ErrorCode, messages: Messages = {}, options: ErrorDetails = {}) {
     const known = isErrorCode(code) ? ERRORS[code] : LOCAL[code];
     super(messages[code] ?? known.message, options.cause === undefined ? undefined : { cause: options.cause });
     this.code = code;
-    this.retryable = known.retryable;
+    this.retryable = options.retryable ?? known.retryable;
     if (options.event !== undefined) this.event = options.event;
   }
 }

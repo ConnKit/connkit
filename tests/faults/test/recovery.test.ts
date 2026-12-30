@@ -226,5 +226,71 @@ test("a quarter of 40 phones lose their connection for 15 s", async (t) => {
   await network.run(15_000);
   assert.deepEqual([back.length, room.players.size], [10, 40]);
   assert.deepEqual(heard.filter((entry) => /join|leave|buzz/.test(entry)), []);
-  t.diagnostic(`back within ${Math.max(...back).toFixed(0)} ms of the network returning, median ${back.toSorted((a, b) => a - b)[5]!.toFixed(0)} ms`);
+  t.diagnostic(`15 s outage: back within ${Math.max(...back).toFixed(0)} ms of the network returning, median ${back.toSorted((a, b) => a - b)[5]!.toFixed(0)} ms`);
+});
+
+// How soon depends on where the outage ends in the cycle of attempts, so one length says little.
+test("without a hint, a phone is back within one attempt and one wait of the network returning", async (t) => {
+  const back: number[] = [];
+  for (const [seed, outage] of [8, 11, 13, 15, 17, 20, 25, 30, 45, 60].entries()) {
+    const network = new Network({ seed });
+    const { phones } = await party(network, 20);
+    for (const { device } of phones) device.cut();
+    await network.run(outage * 1_000);
+    const restored = network.clock.now();
+    for (const { device, player } of phones) {
+      player.onConnection((state) => void (state === "online" && back.push(network.clock.now() - restored)));
+      device.restore();
+    }
+    await network.run(20_000);
+  }
+  back.sort((a, b) => a - b);
+  assert.equal(back.length, 200);
+  assert.ok(back.at(-1)! < 5_000 + 8_000 + 500);
+  t.diagnostic(`outages of 8 to 60 s: back within ${back.at(-1)!.toFixed(0)} ms of the network returning, median ${back[100]!.toFixed(0)} ms`);
+});
+
+test("a network hint also overtakes an attempt that is stuck", async () => {
+  const network = new Network();
+  const { phones } = await party(network, 1);
+  const { device, player } = phones[0]!;
+  for (const outage of [60_000, 61_000, 62_000, 63_000, 64_000, 65_000]) { // Different points of wait and attempt.
+    device.cut();
+    await network.run(outage);
+    device.restore();
+    device.announce("network");
+    await network.run(200);
+    assert.equal(player.connected, true, String(outage));
+  }
+});
+
+test("a reload overtaken by the old page's last ping still finds the room", async () => {
+  const network = new Network();
+  const { laptop } = await party(network, 0);
+  laptop.reload();
+  const { relay } = network;
+  const original = relay.resume.bind(relay);
+  let calls = 0;
+  // The first ticket is dead on arrival, as when a delayed frame confirms the newest secret.
+  relay.resume = (...args) => {
+    const result = original(...args);
+    return ++calls === 1 && result.ok ? { ...result, ticket: "overtaken" } : result;
+  };
+  assert.equal((await network.until(laptop.client<App>().resumeHost()))?.connected, true);
+  assert.equal(calls, 2);
+});
+
+test("an older membership in the same tab does not touch what the newest one stored", async () => {
+  const network = new Network();
+  const { room } = await party(network, 0);
+  const device = network.device(LAN);
+  const client = device.client<App>();
+  const first = await network.until(client.join(room.code));
+  const second = await network.until(client.join(room.code));
+  device.sever(); // Both reconnect and get new secrets.
+  await network.run(3_000);
+  first.leave();
+  await network.run(100);
+  device.reload();
+  assert.equal((await network.until(device.client<App>().resume()))?.id, second.id);
 });

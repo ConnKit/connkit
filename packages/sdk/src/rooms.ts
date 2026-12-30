@@ -54,7 +54,7 @@ abstract class Room {
   protected begin(receive: Handlers["frame"]): void {
     this.session.start({
       frame: (frame) => {
-        if (frame.op === "error") this.system.emit("error", this.session.error(frame.code));
+        if (frame.op === "error") this.system.emit("error", this.session.error(frame.code, { retryable: frame.retryable }));
         else receive(frame);
       },
       state: (state) => this.system.emit("connection", state),

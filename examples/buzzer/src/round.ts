@@ -91,6 +91,13 @@ function press(state: State, event: { type: "press" } & Press): State {
   };
 }
 
+/** Whether a trace needs this event to reach the same decision. At most a few per player ever do. */
+export function matters(before: State, event: RoundEvent, after: State): boolean {
+  if (settled(before)) return false;
+  if (event.type === "reconnected") return Object.hasOwn(before.round.baselines, event.player);
+  return event.type !== "press" || !after.refused;
+}
+
 /** A round and what happened in it, as saved by the host page. */
 export type Trace = { readonly round: Round; readonly events: readonly RoundEvent[] };
 export const replay = ({ round, events }: Trace): State =>

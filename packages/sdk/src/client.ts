@@ -34,6 +34,8 @@ export type Client<A extends AppEvents> = {
   resumeHost(): Promise<HostRoom<A> | undefined>;
 };
 
+const REOPEN_ATTEMPTS = 3;
+
 type Remembered = { session: string; resume: string; code: string; joinOrigin?: string };
 const isRemembered = (x: unknown): x is Remembered => isObject(x) && [x.session, x.resume, x.code].every((field) => typeof field === "string");
 
@@ -61,14 +63,21 @@ export function createClientOn<A extends AppEvents>(platform: Platform, options:
     }
   }
 
-  function remember(role: Role, entry: Omit<Remembered, "resume">, resume: string | undefined): void {
-    try {
-      if (resume !== undefined) store?.setItem(slot(role), JSON.stringify({ ...entry, resume }));
-      // The tab may have entered another room since.
-      else if (recall(role)?.session === entry.session) store?.removeItem(slot(role));
-    } catch {
-      // Full or blocked. Only `resume` after a reload is lost.
-    }
+  /** Keeps one membership's secret up to date. The newest membership of a tab has the place, whatever older ones do. */
+  function keeper(role: Role, entry: Omit<Remembered, "resume">, last?: string): (resume: string | undefined) => void {
+    let entered = false;
+    return (resume) => {
+      try {
+        const mine = recall(role)?.resume === last;
+        if (resume === undefined) {
+          if (mine) store?.removeItem(slot(role));
+        } else if (mine || !entered) store?.setItem(slot(role), JSON.stringify({ ...entry, resume }));
+      } catch {
+        // Full or blocked. Only `resume` after a reload is lost.
+      }
+      entered = true;
+      last = resume;
+    };
   }
 
   async function post(path: string, body: object, timeoutMs = TIMEOUT_MS): Promise<unknown> {
@@ -104,7 +113,7 @@ export function createClientOn<A extends AppEvents>(platform: Platform, options:
     return Session.connect(ticket, {
       platform, messages, expected: { session: entry.session, role },
       renew: (resume, timeoutMs) => renew(entry.session, resume, timeoutMs),
-      remember: (resume) => remember(role, entry, resume),
+      remember: keeper(role, entry),
     });
   }
 
@@ -112,12 +121,23 @@ export function createClientOn<A extends AppEvents>(platform: Platform, options:
     const saved = recall(role);
     if (!saved) return undefined;
     const { resume, ...entry } = saved;
-    try {
-      return { session: await open(await renew(entry.session, resume), role, entry), entry };
-    } catch (error) {
-      if (!["EXPIRED", "INVALID_CREDENTIAL", "CLOSED"].includes((error as ConnKitError).code)) throw error;
-      remember(role, entry, undefined);
-      return undefined;
+    const over = (error: unknown) => ["EXPIRED", "INVALID_CREDENTIAL", "CLOSED"].includes((error as ConnKitError).code);
+    for (let attempt = 1; ; attempt++) {
+      let ticket: Ticket;
+      try {
+        ticket = await renew(entry.session, resume);
+      } catch (error) {
+        if (!over(error)) throw error;
+        keeper(role, entry, resume)(undefined);
+        return undefined;
+      }
+      try {
+        return { session: await open(ticket, role, entry), entry };
+      } catch (error) {
+        // A ticket can expire or be overtaken, for instance by the last frame of the page before. Only the secret decides.
+        if ((error as ConnKitError).code === "INVALID_CREDENTIAL" && attempt < REOPEN_ATTEMPTS) continue;
+        throw over(error) ? new ConnKitError("UNREACHABLE", messages, { cause: error }) : error;
+      }
     }
   }
 

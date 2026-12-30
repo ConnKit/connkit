@@ -259,12 +259,13 @@ export class Relay {
     // The client has shown that it holds `credential`, so nothing else it was sent before matters.
     this.#keepSecrets(session, member, credential === undefined ? [resume] : [credential, resume]);
     const at = this.#clock.now();
+    const wasSuspended = session.state.status === "suspended";
     seat.socket = { connection, probe: new Probe(), heard: at, cancelBeat: () => {} };
     this.#apply(session, { type: "bind", member, resume, at });
     this.#beat(session, member, seat.socket, EARLY_PROBES);
 
     // Seats lost while the host was away start their grace period now.
-    if (member === HOST) for (const [id, seat] of session.state.participants) if (seat === "disconnected") this.#startGrace(session, id);
+    if (wasSuspended && member === HOST) for (const [id, seat] of session.state.participants) if (seat === "disconnected") this.#startGrace(session, id);
   }
 
   #keepSecrets(session: Session, member: string, secrets: string[]): void {
@@ -336,7 +337,9 @@ export class Relay {
     const reply = (frame: ServerFrame) => connection.send(JSON.stringify(frame));
     const checked: Checked<ClientFrame> = text === null ? { ok: false, code: "MALFORMED" } : parseClientFrame(text);
     const requestId = checked.ok ? requestIdOf(checked.value) : checked.requestId;
-    if (!seat.rate.take(1)) {
+    // A goodbye always counts. Its sender is gone before it could hear that it was refused.
+    const goodbye = checked.ok && checked.value.op === (member === HOST ? "close" : "leave");
+    if (!goodbye && !seat.rate.take(1)) {
       this.#counts.rateLimited++;
       return reply(errorFrame("RATE_LIMITED", requestId));
     }

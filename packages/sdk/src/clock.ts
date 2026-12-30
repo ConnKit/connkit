@@ -62,7 +62,7 @@ export class RelayClock implements Clock {
     const { rttMs, jitterMs, uncertaintyMs } = this.#estimator.estimate ?? { rttMs: null, jitterMs: null, uncertaintyMs: null };
     const { newest } = this.#estimator;
     return {
-      synchronized: this.#synchronized, epoch: this.#epoch, rttMs, jitterMs, uncertaintyMs,
+      synchronized: this.#trusted, epoch: this.#epoch, rttMs, jitterMs, uncertaintyMs,
       ageMs: newest === undefined ? null : this.#platform.now() - newest,
     };
   }
@@ -115,6 +115,12 @@ export class RelayClock implements Clock {
     this.#events.clear();
   }
 
+  /** The expiry timer may itself be late, as after the page was frozen. */
+  get #trusted(): boolean {
+    const { newest } = this.#estimator;
+    return this.#synchronized && newest !== undefined && this.#platform.now() - newest <= EXPIRES_MS;
+  }
+
   #arm(schedule: Schedule): void {
     schedule.cancel();
     const wait = Math.max(0, schedule.time - this.now());
@@ -122,7 +128,7 @@ export class RelayClock implements Clock {
       const lateMs = this.now() - schedule.time;
       if (lateMs < -EARLY_MS) return this.#arm(schedule); // The estimate moved, or the timer came early.
       this.#schedules.delete(schedule);
-      schedule.run({ lateMs: Math.max(0, lateMs), synchronized: this.#synchronized });
+      schedule.run({ lateMs: Math.max(0, lateMs), synchronized: this.#trusted });
     });
   }
 

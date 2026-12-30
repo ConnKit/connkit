@@ -90,3 +90,20 @@ test("sleep is noticed even when the page is never told that it woke up", async 
   await network.run(5_000);
   assert.ok(Math.abs(room.clock.now() - network.clock.now()) < 1);
 });
+
+test("answers to pings from before a sleep do not reach the clock", async () => {
+  const network = new Network({ seed: 15 });
+  const room = await network.until(network.device({ up: 5, down: 5 }).client().host());
+  const phone = network.device({ up: 100, down: 100 });
+  const player = await network.until(phone.client().join(room.code));
+  await network.run(150); // Startup pings are on their way.
+  phone.sleep("stops");
+  await network.run(1_200);
+  phone.wake();
+  for (let i = 0; i < 40; i++) {
+    await network.run(50);
+    const { synchronized, uncertaintyMs } = player.clock.status;
+    if (synchronized) assert.ok(Math.abs(player.clock.now() - network.clock.now()) <= uncertaintyMs! + 1);
+  }
+  assert.equal(player.clock.status.synchronized, true);
+});

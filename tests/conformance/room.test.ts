@@ -76,9 +76,12 @@ for (const name of ["room", "recovery"]) {
     assert.equal(clock.pending, 0);
   });
 
-  test(`${name} fixture against the local server, over HTTP and WebSocket`, async () => {
+  test(`${name} fixture against the local server, over HTTP and WebSocket`, async (t) => {
     const clock = new FakeClock();
-    const server = await startServer({ port: 0, host: "127.0.0.1", clock, ids: sequentialIds() });
+    // The clock jumps a minute within one turn, in which no write can finish. That is not a slow client.
+    const queues = { ageMs: Infinity };
+    const server = await startServer({ port: 0, host: "127.0.0.1", clock, ids: sequentialIds(), queues });
+    t.after(() => server.close());
     const origin = `http://127.0.0.1:${server.port}`;
     const raw = new Map<Peer, WebSocket>();
     const post = async (path: string, body: object): Promise<Allocated> => {
@@ -119,6 +122,5 @@ for (const name of ["room", "recovery"]) {
       },
     }, clock);
     assert.equal(server.queuedBytes(), 0);
-    await server.close();
   });
 }

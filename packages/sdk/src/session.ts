@@ -3,7 +3,7 @@ import {
   type Ack, type ClientFrame, type Json, type Marked, type Role, type ServerFrame, type Target, type Timing, type Welcome,
 } from "@connkit/protocol";
 import { RelayClock } from "./clock.ts";
-import { ConnKitError, type ErrorCode, type Messages } from "./errors.ts";
+import { ConnKitError, type ErrorCode, type ErrorDetails, type Messages } from "./errors.ts";
 import type { Platform } from "./platform.ts";
 
 /** `PAUSED` means that this side is connected and the recipient is not. Whatever is not `SENT` is dropped, never sent later. */
@@ -72,8 +72,12 @@ export class Session {
   #cancelPing = () => {};
   #cancelWatch = () => {};
   #watching = false;
-  /** Ends the wait before the next attempt. */
+  /** Starts the next attempt now, whether the loop is waiting or stuck in one that the network has overtaken. */
   #hurry = () => {};
+  /** Gives up on a socket that has not been welcomed. */
+  #abort = () => {};
+  /** Send times of pings whose answers still say something about the clock. */
+  readonly #asked = new Set<number>();
   #drift: number;
 
   static async connect(ticket: Ticket, options: SessionOptions): Promise<Session> {
@@ -121,7 +125,7 @@ export class Session {
     });
   }
 
-  error(code: ErrorCode, options?: ErrorOptions & { event?: string }): ConnKitError {
+  error(code: ErrorCode, options?: ErrorDetails): ConnKitError {
     return new ConnKitError(code, this.#options.messages, options);
   }
 
@@ -175,10 +179,12 @@ export class Session {
         socket.onopen = socket.onmessage = socket.onclose = null;
         socket.close();
       };
-      const fail = (code: ErrorCode, cause?: unknown) => {
+      const fail = (code: ErrorCode, details: ErrorDetails = {}) => {
         detach();
-        reject(this.error(code, { cause }));
+        this.#abort = () => {};
+        reject(this.error(code, details));
       };
+      this.#abort = () => fail("UNREACHABLE");
       const cancel = this.#platform.after(timeoutMs, () => fail("UNREACHABLE"));
       socket.onopen = () => socket.send(JSON.stringify({ v: 1, op: "hello", ticket } satisfies ClientFrame));
       socket.onmessage = ({ data }) => {
@@ -186,14 +192,15 @@ export class Session {
         try {
           frame = parseServerFrame(String(data));
         } catch (error) {
-          return welcomed ? this.#fail("INVALID_DATA") : fail("INVALID_DATA", error);
+          return welcomed ? this.#fail("INVALID_DATA") : fail("INVALID_DATA", { cause: error });
         }
         if (!frame) return;
         if (welcomed) return this.#receive(frame);
-        if (frame.op === "error") return fail(frame.code);
+        if (frame.op === "error") return fail(frame.code, { retryable: frame.retryable });
         if (frame.op !== "welcome" || frame.session !== expected.session || frame.role !== expected.role) return fail("INVALID_DATA");
         welcomed = true;
         cancel();
+        this.#abort = () => {};
         this.#bind(socket, frame);
         resolve();
       };
@@ -226,6 +233,7 @@ export class Session {
   #unbind(): void {
     this.#cancelPing();
     this.#cancelWatch();
+    this.#asked.clear();
     const socket = this.#socket;
     this.#socket = undefined;
     if (!socket) return;
@@ -250,22 +258,32 @@ export class Session {
   }
 
   async #reconnect(): Promise<void> {
+    let hurried = false;
     for (let attempt = 0; ; attempt++) {
       const most = Math.min(RETRY_MS.first * 2 ** attempt, RETRY_MS.most);
-      await new Promise<void>((resolve) => {
+      if (!hurried) await new Promise<void>((resolve) => {
         const cancel = this.#platform.after(most / 2 + (this.#platform.random() * most) / 2, resolve);
         this.#hurry = () => {
           cancel();
           resolve();
         };
       });
-      this.#hurry = () => {};
+      hurried = false;
+      const interrupted = new Promise<never>((_, reject) => {
+        this.#hurry = () => {
+          hurried = true;
+          attempt = -1; // The network changed, so its history says nothing.
+          this.#abort();
+          reject(this.error("UNREACHABLE"));
+        };
+      });
+      interrupted.catch(() => {});
       if (this.#farewell && this.#farewellAttempts-- === 0) this.#farewell = undefined;
       if (this.#done) return;
       const timeoutMs = attempt === 0 ? RETRY_TIMEOUT_MS.first : RETRY_TIMEOUT_MS.rest;
       let ticket: Ticket;
       try {
-        ticket = await this.#options.renew(this.welcome.resume, timeoutMs);
+        ticket = await Promise.race([this.#options.renew(this.welcome.resume, timeoutMs), interrupted]);
       } catch (error) {
         const { code } = error as ConnKitError;
         if (TERMINAL.has(code)) return this.#fail(code);
@@ -273,7 +291,9 @@ export class Session {
       }
       if (this.#done) return;
       try {
-        return await this.#attempt(ticket, timeoutMs);
+        await this.#attempt(ticket, timeoutMs);
+        this.#hurry = () => {};
+        return;
       } catch (error) {
         const { code } = error as ConnKitError;
         // A ticket can expire on a slow network or be overtaken by a newer one. Only the secret decides.
@@ -315,17 +335,27 @@ export class Session {
   /** Pings now, `quick` more times in short succession, then at the normal pace. */
   #ping(quick: number, silenceMs = SILENCE_MS): void {
     this.#cancelPing();
-    this.#transmit({ v: 1, op: "ping", t1: this.#platform.now() });
+    if (this.#slept()) quick = STARTUP_SAMPLES - 1;
+    const t1 = this.#platform.now();
+    this.#asked.add(t1);
+    this.#transmit({ v: 1, op: "ping", t1 });
     this.#watch(silenceMs);
-    const drift = this.#platform.wall() - this.#platform.now();
-    if (Math.abs(drift - this.#drift) > FROZEN_MS) {
-      // The local clock stood still while the device slept. (Or someone set the time, which costs only a resync.)
-      this.#drift = drift;
-      this.clock.distrust();
-      quick = STARTUP_SAMPLES - 1;
-    }
     const wait = quick > 0 ? STARTUP_MS : PING_MS * (0.9 + this.#platform.random() * 0.2);
     this.#cancelPing = this.#platform.after(wait, () => this.#ping(quick - 1));
+  }
+
+  /** Whether the local clock stood still while the device slept. (Or someone set the time, which costs only a resync.) */
+  #slept(): boolean {
+    const drift = this.#platform.wall() - this.#platform.now();
+    if (Math.abs(drift - this.#drift) <= FROZEN_MS) return false;
+    this.#drift = drift;
+    this.#distrustClock();
+    return true;
+  }
+
+  #distrustClock(): void {
+    this.#asked.clear(); // Answers to earlier pings span the sleep.
+    this.clock.distrust();
   }
 
   #watch(silenceMs: number): void {
@@ -345,7 +375,7 @@ export class Session {
   }
 
   #wake(foreground: boolean): void {
-    if (foreground) this.clock.distrust();
+    if (foreground) this.#distrustClock();
     if (this.#state !== "online") return this.#hurry();
     this.#cancelWatch();
     this.#ping(STARTUP_SAMPLES - 1, SUSPECT_MS);
@@ -374,14 +404,17 @@ export class Session {
     const isHost = this.welcome.role === "host";
     switch (frame.op) {
       case "pong":
-        return this.clock.sample({ ...frame, t4: this.#platform.now() });
+        if (this.#slept()) return this.#ping(STARTUP_SAMPLES - 1);
+        if (this.#asked.delete(frame.t1)) this.clock.sample({ ...frame, t4: this.#platform.now() });
+        return;
       case "ack":
       case "marked":
       case "timing":
-        return void this.#settle(frame.requestId)?.resolve(frame);
+        // In line with other frames: a marker promises that the application has seen every input before it.
+        return this.#deliver(() => this.#settle(frame.requestId)?.resolve(frame));
       case "error": {
         const pending = frame.requestId === undefined ? undefined : this.#settle(frame.requestId);
-        if (pending) return pending.reject(this.error(frame.code));
+        if (pending) return pending.reject(this.error(frame.code, { retryable: frame.retryable }));
         if (TERMINAL.has(frame.code) && frame.code !== "NOT_FOUND") return this.#fail(frame.code);
         break;
       }

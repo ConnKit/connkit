@@ -164,3 +164,27 @@ test("frames that do not fit the role end the connection instead of reaching the
     t.mock.restoreAll();
   }
 });
+
+test("a marker resolves only after the application has seen every input before it", async (t) => {
+  const { entering, socket } = await dial(t, "host");
+  socket.deliver({ ...welcome("host"), roster: [{ member: "p1", state: "online" }] });
+  const room = await entering;
+  const seen: unknown[] = [];
+  room.on("x", (_: unknown, data: unknown) => seen.push(data));
+  const marked = room.mark(5).then(({ seq }: { seq: number }) => seen.push(`marked ${seq}`));
+  const { requestId } = socket.sent.find(({ op }) => op === "mark");
+  socket.deliver(input, { op: "marked", requestId, clockEpoch: "c", deadline: 5, epoch: 1, seq: 1 });
+  await marked;
+  assert.deepEqual(seen, [1, "marked 1"]);
+});
+
+test("the relay's retry hint survives a code this version does not know", async (t) => {
+  const { entering, socket } = await dial(t, "participant");
+  socket.deliver(welcome("participant"));
+  const player = await entering;
+  await tick();
+  const seen: unknown[] = [];
+  player.onError((error: ConnKitError) => seen.push(error.code, error.retryable));
+  socket.deliver({ op: "error", code: "NEW_CODE", retryable: false });
+  assert.deepEqual(seen, ["INTERNAL", false]);
+});

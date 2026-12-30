@@ -14,6 +14,10 @@ class HeldSocket extends EventEmitter {
   send(_text: string, done: () => void) {
     this.writes.push(done);
   }
+  ping(_data: unknown, _mask: boolean, done: () => void) {
+    this.writes.push(done);
+  }
+  pong = this.ping;
   terminate() {
     this.terminated = true;
     this.readyState = 3;
@@ -69,4 +73,18 @@ test("age is measured from the oldest write still waiting", () => {
   clock.advance(1);
   outbox.sweep();
   assert.equal(socket.terminated, true);
+});
+
+test("pings and pongs count toward the limits", () => {
+  const { budget, clock, open } = setup();
+  const [quiet, chatty] = [open(), open()];
+  quiet.outbox.ping("1");
+  assert.equal(budget.used, 3);
+  clock.advance(1_001);
+  quiet.outbox.sweep();
+  quiet.outbox.sweep(); // Counted once, however long it takes to close.
+  assert.equal(quiet.socket.terminated, true);
+  for (let i = 0; i < 10; i++) chatty.outbox.pong(Buffer.alloc(20));
+  assert.equal(chatty.socket.terminated, true);
+  assert.deepEqual(budget.dropped, { size: 1, age: 1, total: 0 });
 });

@@ -9,6 +9,9 @@ export type QueueLimits = {
   totalBytes: number;
 };
 
+/** Frame header of a WebSocket control frame. */
+const CONTROL_BYTES = 2;
+
 export type QueueMetrics = {
   bytes: number;
   /** Highest totals so far, for all sockets and for any one of them. */
@@ -56,6 +59,7 @@ export class Outbox implements Connection {
   readonly #clock: Clock;
   readonly #pending: { bytes: number; at: number }[] = [];
   #bytes = 0;
+  #cutOff = false;
 
   constructor(socket: WebSocket, budget: QueueBudget, clock: Clock) {
     this.#socket = socket;
@@ -69,15 +73,27 @@ export class Outbox implements Connection {
   }
 
   send(text: string): void {
+    this.#write(Buffer.byteLength(text), (done) => this.#socket.send(text, done));
+  }
+
+  /** Counted like everything else. A client that never reads could otherwise pile these up. */
+  ping(id: string): void {
+    this.#write(Buffer.byteLength(id) + CONTROL_BYTES, (done) => this.#socket.ping(id, false, done));
+  }
+
+  pong(data: Buffer): void {
+    this.#write(data.length + CONTROL_BYTES, (done) => this.#socket.pong(data, false, done));
+  }
+
+  #write(bytes: number, write: (done: () => void) => void): void {
     if (this.#socket.readyState !== this.#socket.OPEN) return;
-    const bytes = Buffer.byteLength(text);
     const refused = this.stalled() ? "age" : this.#budget.refuses(this.#bytes, bytes);
     if (refused) return this.#cut(refused);
     this.#pending.push({ bytes, at: this.#clock.now() });
     this.#bytes += bytes;
     this.#budget.take(bytes, this.#bytes);
     // Called in order once the kernel accepts the bytes.
-    this.#socket.send(text, () => {
+    write(() => {
       const sent = this.#pending.shift();
       if (!sent) return; // Settled by the close handler.
       this.#bytes -= sent.bytes;
@@ -87,10 +103,6 @@ export class Outbox implements Connection {
 
   close(code: number, reason: string): void {
     this.#socket.close(code, reason);
-  }
-
-  ping(id: string): void {
-    if (this.#socket.readyState === this.#socket.OPEN) this.#socket.ping(id);
   }
 
   abort(): void {
@@ -112,6 +124,8 @@ export class Outbox implements Connection {
   }
 
   #cut(reason: keyof QueueMetrics["dropped"]): void {
+    if (this.#cutOff) return; // Still closing, and already counted.
+    this.#cutOff = true;
     this.#budget.dropped[reason]++;
     this.#socket.terminate();
   }

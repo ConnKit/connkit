@@ -364,6 +364,31 @@ test("reconnecting does not refill the input allowance", () => {
   assert.equal(back.take()[0].code, "RATE_LIMITED");
 });
 
+test("a goodbye is heard even when the allowance is used up", () => {
+  const { relay, room } = setup();
+  const r = room(1, 1);
+  for (let i = 0; i < 60; i++) r.players[0]!.say({ op: "ping", t1: i });
+  r.players[0]!.say({ op: "leave", requestId: "l" });
+  assert.equal(r.host.take().at(-1).state, "departed");
+  for (let i = 0; i < 500; i++) r.host.say({ op: "ping", t1: i });
+  r.host.say({ op: "leave", requestId: "l" }); // Not a goodbye for a host.
+  assert.equal(r.host.take().at(-1).code, "RATE_LIMITED");
+  r.host.say({ op: "close", requestId: "c" });
+  assert.equal(relay.stats.rooms, 0);
+});
+
+test("replacing a live host does not extend anyone's grace period", () => {
+  const { room, resume, wait } = setup();
+  const r = room(1);
+  r.players[0]!.socket.closed();
+  wait(85_000);
+  const host = resume(r.sessionId, r.host);
+  assert.ok(typeof host === "object");
+  host.take();
+  wait(5_000);
+  assert.deepEqual(host.take().map((frame) => frame.state), ["departed"]);
+});
+
 test("reconnecting for hours leaves nothing behind", () => {
   const { clock, relay, room, resume, wait } = setup();
   const r = room(1);

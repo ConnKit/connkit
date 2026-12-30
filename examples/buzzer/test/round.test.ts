@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CAP_MS, openRound, replay, step, TIE_MS, WINDOW_MS, type Policy, type RoundEvent, type State } from "../src/round.ts";
+import { CAP_MS, matters, openRound, replay, step, TIE_MS, WINDOW_MS, type Policy, type RoundEvent, type State } from "../src/round.ts";
 
 const OPEN = 1_000;
 const press = (player: string, receivedAt: number, extra = {}): RoundEvent => ({ type: "press", player, id: `${player}-1`, round: "r", seq: receivedAt, receivedAt, ...extra });
@@ -68,4 +68,15 @@ test("a player on a new connection sits out, but an earlier press stands", () =>
 test("a void round stays void", () => {
   const state = play(start("compensated", { a: 10 }), press("a", 1_050), { type: "void", reason: "x" }, marked(1_150));
   assert.deepEqual([state.status, names(state)], ["void", []]);
+});
+
+test("events that cannot change the decision need not be saved", () => {
+  const open = start("compensated", { a: 10 });
+  const back: RoundEvent = { type: "reconnected", player: "a" };
+  const after = step(open, back);
+  assert.deepEqual([matters(open, back, after), matters(after, back, step(after, back))], [true, false]);
+  const early = press("a", 1);
+  assert.equal(matters(open, early, step(open, early)), false);
+  const closed = step(open, { type: "void", reason: "x" });
+  assert.equal(matters(closed, back, closed), false);
 });
