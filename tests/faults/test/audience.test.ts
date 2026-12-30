@@ -228,3 +228,14 @@ test("a restarted relay still has the votes, the receipts and the question", asy
   await network.until(question(phones[2]!.player).submit("a"));
   assert.deepEqual(await network.until(running.close()), { counts: { a: 2, b: 1, c: 0 }, total: 3, final: true });
 });
+
+test("an answer that is too large is refused at once, whatever its size, and the connection stays", async () => {
+  const network = new Network();
+  const { room, phones } = await audience(network, 1);
+  const { player, log } = phones[0]!;
+  await network.until(room.createCollection({ ...box, maxBytes: 100 }));
+  await network.run(50);
+  for (const size of [200, 3_000, 18_000]) await assert.rejects(network.until(question(player).submit("x".repeat(size))), { code: "TOO_LARGE" });
+  await assert.rejects(network.until(question(player).submit(1n as any)), { code: "INVALID_DATA" });
+  assert.deepEqual([player.connected, log.length], [true, 1]);
+});

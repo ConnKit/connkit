@@ -58,7 +58,9 @@ for (const [name, create] of Object.entries(stores)) {
     refused({ ...first, generation: 2 });
     assert.equal(ran, 0);
     store.write({ session: "s1", epoch: 2, generation: 2 }, () => ran++);
-    store.remove("s1");
+    // An overtaken relay whose timer still runs must not delete the room of its successor.
+    for (const old of [first, { ...first, generation: 2 }, { ...first, epoch: 2 }]) assert.throws(() => store.remove(old), Fenced);
+    store.remove({ session: "s1", epoch: 2, generation: 2 });
     refused({ session: "s1", epoch: 2, generation: 2 });
     assert.equal(ran, 1);
   });
@@ -112,8 +114,8 @@ for (const [name, create] of Object.entries(stores)) {
         tx.respond("c1", { seq: 1, member: "p1", submission: "x", data: "1", at: 0 });
       });
     }
-    store.remove("s1");
-    store.remove("unknown");
+    store.remove(first);
+    store.remove({ ...first, session: "unknown" });
     store.create(room("s3", "s1"), [host]); // The code is free again.
     assert.deepEqual([store.snapshot("s1", "checkpoint"), store.responses("s1", "c1", 0, 9, 9)], [undefined, []]);
     assert.deepEqual([store.snapshot("s2", "checkpoint")?.revision, store.responses("s2", "c1", 0, 9, 9).length, store.open().length], [1, 1, 2]);

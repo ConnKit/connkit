@@ -391,9 +391,9 @@ test("what happened while the store failed is stored later, so a restart neither
       if (broken) throw new Error("disk full");
       return memory.write(...args);
     }) as Store["write"],
-    remove: (session: string) => {
+    remove: (room: Parameters<Store["remove"]>[0]) => {
       if (broken) throw new Error("disk full");
-      memory.remove(session);
+      memory.remove(room);
     },
   });
   const s = recoverable(2, { world: { ...setup().world, store } });

@@ -8,7 +8,7 @@ import { Histogram } from "./metrics.ts";
 import type { Clock, Connection, Ids } from "./ports.ts";
 import { Probe } from "./probe.ts";
 import { createRoom, HOST, step, type RoomEvent, type RoomState, type Step } from "./room.ts";
-import { Fenced, type SnapshotRecord, type Store, type Transaction } from "./store.ts";
+import { Fenced, type Authority, type SnapshotRecord, type Store, type Transaction } from "./store.ts";
 
 export type Limits = {
   rooms: number;
@@ -157,6 +157,8 @@ export class Relay {
   readonly #delay = new Histogram();
   readonly #commits = new Histogram();
   readonly #counts = { resumes: 0, replaced: 0, silent: 0, rateLimited: 0, egressLimited: 0, hostAway: 0, adoptions: 0, notSaved: 0 };
+  /** Tries to remove a room from the store that could not be removed before. */
+  readonly #removals = new Set<() => void>();
   #stopped = false;
 
   /** Takes over the rooms in `store`. `report` hears of commits that failed. */
@@ -219,7 +221,7 @@ export class Relay {
     for (const { room, members, collections } of this.#store.open()) {
       const left = room.deadline === null ? this.#limits.hostGraceMs : Math.min(room.deadline - this.#clock.wall(), this.#limits.hostGraceMs);
       if (left <= 0) {
-        this.#store.remove(room.session);
+        this.#remove(room);
         continue;
       }
       const players = members.filter(({ id }) => id !== HOST);
@@ -356,6 +358,8 @@ export class Relay {
   stop(): void {
     this.#stopped = true;
     const survives = this.#store.durability === "disk";
+    for (const again of this.#removals) again(); // The last chance.
+    this.#removals.clear();
     for (const refuse of [...this.#strangers]) refuse(survives ? "INTERNAL" : "CLOSED");
     for (const session of [...this.#codes.values()]) {
       if (survives && session.state.status !== "pending") this.#abandon(session);
@@ -785,13 +789,22 @@ export class Relay {
   }
 
   /** Until it worked. A room that has ended must not come back with the next process. */
-  #remove(id: string): void {
+  #remove(room: Authority): void {
     try {
-      this.#store.remove(id);
+      this.#store.remove(room);
     } catch (error) {
       this.#counts.notSaved++;
       this.#report(error);
-      if (!this.#stopped) this.#clock.after(RETRY_MS, () => this.#remove(id));
+      if (error instanceof Fenced || this.#stopped) return;
+      const cancel = this.#clock.after(RETRY_MS, () => {
+        this.#removals.delete(again);
+        this.#remove(room);
+      });
+      const again = () => {
+        cancel();
+        this.#remove(room);
+      };
+      this.#removals.add(again);
     }
   }
 
@@ -810,7 +823,7 @@ export class Relay {
   }
 
   #end(session: Session, code: ErrorCode): void {
-    this.#remove(session.state.session);
+    this.#remove(authorityOf(session.state));
     this.#forget(session);
     for (const member of [...session.seats.keys()]) this.#drop(session, member, code);
   }

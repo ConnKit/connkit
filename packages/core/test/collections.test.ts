@@ -218,3 +218,37 @@ test("totals always equal the receipts given out", () => {
   const { total, counts } = get("col1").collection;
   assert.deepEqual([total, counts.a + counts.b, receipts.size], [35, 35, 35]);
 });
+
+test("nobody can ask who voted for what", () => {
+  const { players, create, submit, read } = open(1);
+  create(POLL);
+  submit(players[0]!, "col1", "x", "a");
+  assert.equal(read("col1").code, "FORBIDDEN");
+});
+
+test("answers are not kept for longer because the relay was off when the collection closed", () => {
+  const { world } = setup();
+  let running = true;
+  const clock = {
+    now: () => world.clock.now(), wall: () => world.clock.wall(),
+    after: (ms: number, run: () => void) => world.clock.after(ms, () => void (running && run())),
+  } as typeof world.clock;
+  const before = setup({ world: { ...world, clock } });
+  const r = before.room(1);
+  r.host.say({ op: "collection.create", requestId: "c", key: "k", target: "all", prompt: "?", durationMs: 5_000, ...BOX });
+  r.players[0]!.say({ op: "collection.submit", requestId: "s", collection: "col1", submission: "x", data: "a" });
+  running = false;
+  world.clock.advance(14 * 60_000);
+  const after = setup({ world });
+  const host = after.resume(r.sessionId, r.host);
+  assert.ok(typeof host === "object");
+  const listed = () => {
+    host.say({ op: "collection.list", requestId: "l" });
+    return host.take().at(-1).collections.length;
+  };
+  host.say({ op: "ready", requestId: "r" });
+  after.wait(16 * 60_000);
+  assert.equal(listed(), 1);
+  after.wait(10_000); // 30 min and 5 s after the start, not after the restart.
+  assert.equal(listed(), 0);
+});

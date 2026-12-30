@@ -58,7 +58,9 @@ export class MemoryStore implements Store {
     return result;
   }
 
-  remove(session: string): void {
+  remove({ session, epoch, generation }: Authority): void {
+    const room = this.#rooms.get(session)?.room;
+    if (room && (room.epoch !== epoch || room.generation !== generation)) throw new Fenced(session);
     this.#rooms.delete(session);
   }
 

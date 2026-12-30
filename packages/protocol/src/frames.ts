@@ -143,6 +143,8 @@ export type Checked<T> = { ok: true; value: T } | Rejection;
 /** Only the relay may state these. Refused on `send`, unlike other unknown fields, which are ignored. */
 export const RELAY_FIELDS = ["from", "seq", "epoch", "receivedAt", "estimatedSentAt", "uncertaintyMs"] as const;
 
+/** A member and its submission. */
+const isItemId = (x: unknown): boolean => typeof x === "string" && x.length > 0 && x.length <= 2 * LIMITS.idChars + 1;
 const isId = (x: unknown): x is string => typeof x === "string" && x.length > 0 && x.length <= LIMITS.idChars;
 const isNumber = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x);
 const isEstimate = (x: unknown): boolean => x === null || isNumber(x);
@@ -331,7 +333,7 @@ export function parseServerFrame(text: string): ServerFrame | undefined {
       return raw as CollectionList;
     case "page":
       need(isId(raw.requestId) && isId(raw.next) && isId(raw.highWater) && typeof raw.hasMore === "boolean" && Array.isArray(raw.items)
-        && raw.items.every((item) => isObject(item) && isId(item.id) && isId(item.member) && Object.hasOwn(item, "data") && isNumber(item.at)));
+        && raw.items.every((item) => isObject(item) && isItemId(item.id) && isId(item.member) && Object.hasOwn(item, "data") && isNumber(item.at)));
       return raw as Page;
     case "receipt":
       need(isId(raw.requestId) && isReceipt(raw.receipt));

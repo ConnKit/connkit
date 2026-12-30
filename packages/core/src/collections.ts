@@ -90,6 +90,7 @@ export class Collections {
       case "collection.close":
         return { v: 1, op: "collection", requestId, collection: this.#info(record.status === "open" ? this.#close(record, this.#context.write) : record) };
       case "collection.read":
+        if (record.kind.kind === "choice") return refuse("FORBIDDEN"); // Who chose what is nobody's business.
         return this.#read(record, frame);
       case "collection.submit":
         return this.#submit(record, member, frame);
@@ -169,7 +170,8 @@ export class Collections {
 
   #close(record: CollectionRecord, commit: (change: (tx: Transaction) => void) => unknown): CollectionRecord {
     const closed: CollectionRecord = {
-      ...record, status: "closed", revision: record.revision + 1, expiresAt: this.#context.clock.wall() + this.#context.limits.retentionMs,
+      ...record, status: "closed", revision: record.revision + 1, // A relay that was not running at the deadline does not keep answers for longer.
+      expiresAt: Math.min(this.#context.clock.wall(), record.closesAt) + this.#context.limits.retentionMs,
     };
     if (commit((tx) => tx.collection(closed)) === false) return record;
     this.#put(closed);

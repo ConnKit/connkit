@@ -146,13 +146,8 @@ test("an adoption whose answers get lost still succeeds, for the same page", asy
       spare.restore();
     }
     const result = await network.until(settled);
-    if (answers) {
-      assert.equal(result, "UNREACHABLE"); // Nothing had changed yet, so the application simply tries again.
-      assert.equal((await takeOver(network, spare, room.code, recovery)).room.connected, true);
-    } else {
-      assert.equal(result, true);
-      assert.equal(network.relay.metrics.adoptions, 1);
-    }
+    assert.equal(result, true);
+    assert.equal(network.relay.metrics.adoptions, 1);
   }
 });
 
@@ -314,4 +309,58 @@ test("hosts change at random under loss, and no confirmed point is ever missing"
     }
     assert.ok(confirmed.size > 0);
   }
+});
+
+test("a transfer whose winner hears nothing for a long time is still that page's, now and after a reload", async () => {
+  for (const reload of [false, true]) {
+    const network = new Network({ seed: 3 });
+    const { room, game } = await event(network, 1);
+    const credential = await network.until(room.transfer(() => room.checkpoint(game)));
+    const spare = network.device(LAN);
+    let page = spare.client<App>(options);
+    const adopting = page.adopt(room.code, credential).then(() => "in", code);
+    while (!spare.sent.some(({ op }) => op === "hello")) await network.run(1);
+    spare.stall(); // The relay has the hello. The welcome never arrives, and then neither does any answer.
+    spare.loseAnswers = 9;
+    await network.run(20);
+    spare.sever();
+    spare.restore();
+    assert.equal(await network.until(adopting), "UNREACHABLE");
+    spare.loseAnswers = 0;
+    if (reload) {
+      spare.reload();
+      page = spare.client<App>(options);
+    }
+    const next = await network.until(reload ? page.resumeHost() : page.adopt(room.code, credential));
+    assert.equal((await network.until(next!.getCheckpoint()))!.data.round, 1);
+    await network.until(next!.ready());
+  }
+});
+
+test("a request repeated after an outage cannot undo what the page does when it is back", async () => {
+  const network = new Network();
+  const { laptop, room, phones } = await event(network, 1);
+  const [player] = [...room.players.values()];
+  room.onConnection((state) => void (state === "online" && room.removeFromGroup("table", player!)));
+  const adding = room.addToGroup("table", player!);
+  await network.run(12); // Done at the relay.
+  laptop.sever();
+  await network.until(adding);
+  await network.run(5_000);
+  assert.deepEqual(player!.groups, []);
+  let heard = 0;
+  phones[0]!.player.on("scored", () => heard++);
+  room.group("table").send("scored", { total: 1 });
+  await network.run(100);
+  assert.equal(heard, 0);
+});
+
+test("after a lost answer the host knows the public state that players have", async () => {
+  const network = new Network();
+  const { laptop, room, phones } = await event(network, 1);
+  const publishing = room.setState({ round: 2 }).then(() => "saved", code);
+  await network.run(12);
+  laptop.sever();
+  await network.run(5_000);
+  assert.deepEqual([await publishing, room.state, phones[0]!.player.state], ["DISCONNECTED", { round: 2 }, { round: 2 }]);
 });

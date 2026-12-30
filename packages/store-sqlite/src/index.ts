@@ -94,8 +94,11 @@ export class SqliteStore implements Store {
     });
   }
 
-  remove(session: string): void {
-    this.#run("DELETE FROM room WHERE session = ?", session);
+  remove({ session, epoch, generation }: Authority): void {
+    this.#transact(() => {
+      this.#run("DELETE FROM room WHERE session = ? AND epoch = ? AND generation = ?", session, epoch, generation);
+      if (this.#get("SELECT 1 FROM room WHERE session = ?", session)) throw new Fenced(session);
+    });
     // The write-ahead log still holds what was just deleted.
     this.#db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
   }

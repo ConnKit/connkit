@@ -9,6 +9,7 @@
   "devDependencies": {
     "@connkit/core": "workspace:*",
     "@connkit/example-buzzer": "workspace:*",
+    "@connkit/example-cards": "workspace:*",
     "@connkit/protocol": "workspace:*",
     "@connkit/sdk": "workspace:*",
     "@connkit/server": "workspace:*",

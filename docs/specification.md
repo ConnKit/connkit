@@ -176,7 +176,7 @@ These settle questions raised by [ADR 0001](decisions/0001-transport.md#resolve-
 - Only a new room is `active` at once. A host that returns, replaces its own socket or adopts is `restoring` until it sends `ready`. The SDK does that by itself after a reconnect if the page was ready before, since the page still has its memory.
 - Participants only ever see `active` and `suspended`. `active` can repeat.
 - After 2 min in `restoring` the room is `suspended`, even if its host is still connected. That host may still become ready. Until then another device may adopt.
-- The recovery deadline is set when a room stops being active, 15 min ahead. Failed adoptions and restarts do not move it. A room that was active when the relay died gets a full one.
+- The recovery deadline is set when a room stops being active, 15 min ahead. Failed adoptions and restarts do not move it. A room that was active when the relay died gets a full one. A host that got in just before the deadline still has its 2 min to become ready, unless the relay restarts meanwhile.
 
 **Checkpoints and public state**
 
@@ -188,7 +188,7 @@ These settle questions raised by [ADR 0001](decisions/0001-transport.md#resolve-
 | `memory` | Loss of the host device. Not the end of the relay process. |
 | `disk` | That too, and a crash of the machine as far as its drive keeps what it reported as flushed. SQLite runs in WAL mode with `synchronous=FULL`. |
 
-- Nothing is acknowledged if the commit fails. The host gets NOT_SAVED, and the relay keeps what it had.
+- Durable operations are not acknowledged if the commit fails. The host gets NOT_SAVED, and the relay keeps what it had. `ready`, `leave`, `close` and lost connections take effect anyway, and the relay stores them once it can.
 - A host's `welcome` names the stored revision. It asks for the data with `load`. Participants get `state` with their welcome and after each change. No frame to a participant mentions a checkpoint.
 - A checkpoint may have 256 KiB, public state 32 KiB. Frames of that size are accepted only on the endpoint in a host's `relayUrl`, which refuses participants.
 - The SDK compares `schema` with that of the page. Unless the page brings a `read` function that accepts the old data, `getCheckpoint` rejects with INCOMPATIBLE. `ready` then rejects with NOT_RESTORED unless the page explicitly restarts.

@@ -84,6 +84,6 @@ test("the file is private, and nothing of an ended room can be found in it", { s
   store.write(first, (tx) => tx.snapshot("checkpoint", 0, { revision: 1, generation: 1, schema: 1, savedAt: 0, data: `"${"Seekrit".repeat(5_000)}"` }));
   assert.notDeepEqual(holds(), []);
   for (const name of readdirSync(directory)) assert.equal(statSync(join(directory, name)).mode & 0o077, 0, name);
-  store.remove("s1");
+  store.remove(first);
   assert.deepEqual(holds(), []);
 });

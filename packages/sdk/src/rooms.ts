@@ -227,7 +227,6 @@ export class HostRoom<A extends AppEvents = AppEvents> extends Room {
     this.#options = options;
     this.#restored = this.#ready = session.welcome.status === "active";
     this.#learn(session.welcome);
-    this.#state = session.welcome.state?.data as StateOf<A> | undefined;
     for (const { member, state } of session.welcome.roster ?? []) this.#add(member, state);
     this.begin((frame) => {
       if (frame.op === "message") {
@@ -257,6 +256,7 @@ export class HostRoom<A extends AppEvents = AppEvents> extends Room {
   }
 
   #learn({ roster = [], checkpoint, state }: Welcome): void {
+    this.#state = state?.data as StateOf<A> | undefined; // Perhaps written by a request whose answer was lost.
     this.#revisions.checkpoint = checkpoint?.revision ?? 0;
     this.#revisions.state = state?.revision ?? 0;
     this.#groups.clear();

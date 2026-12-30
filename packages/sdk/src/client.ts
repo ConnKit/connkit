@@ -129,6 +129,9 @@ export function createClientOn<A extends AppEvents>(platform: Platform, options:
     });
   }
 
+  /** Claims of adoptions that did not come to an end. One of them may have won, and only the same one can find out. */
+  const claims = new Map<string, string>();
+
   async function reopen(role: Role): Promise<{ session: Session; entry: Omit<Remembered, "resume"> } | undefined> {
     const saved = recall(role);
     if (!saved) return undefined;
@@ -197,17 +200,27 @@ export function createClientOn<A extends AppEvents>(platform: Platform, options:
     async adopt(input, credential) {
       const code = normalizeCode(input);
       if (code === undefined) throw new ConnKitError("NOT_FOUND", messages);
-      const claim = nonce(32);
+      const purpose = `${code} ${credential}`;
+      const claim = claims.get(purpose) ?? nonce(32);
+      claims.set(purpose, claim);
+      let entry: Omit<Remembered, "resume"> | undefined;
       for (let attempt = 1; ; attempt++) {
-        const room = await post(adoptionsPath(appId), { code, credential, claim });
-        if (!isCreatedRoom(room)) throw new ConnKitError("INVALID_DATA", messages);
-        const { sessionId, joinOrigin } = room;
+        let ticketed = false;
         try {
-          const entry = { session: sessionId, code, ...(joinOrigin === undefined ? {} : { joinOrigin }) };
-          return hostRoom(await open(ticketFrom(room), "host", entry), code, joinOrigin);
+          const room = await post(adoptionsPath(appId), { code, credential, claim });
+          if (!isCreatedRoom(room)) throw new ConnKitError("INVALID_DATA", messages);
+          const { sessionId, joinOrigin } = room;
+          entry = { session: sessionId, code, ...(joinOrigin === undefined ? {} : { joinOrigin }) };
+          ticketed = true;
+          const session = await open(ticketFrom(room), "host", entry);
+          claims.delete(purpose);
+          return hostRoom(session, code, joinOrigin);
         } catch (error) {
+          const reason = (error as ConnKitError).code;
           // The claim may have succeeded without us hearing of it. The same one then finds the seat it won.
-          if (attempt < REOPEN_ATTEMPTS && ["UNREACHABLE", "INVALID_CREDENTIAL"].includes((error as ConnKitError).code)) continue;
+          if (attempt < REOPEN_ATTEMPTS && (reason === "UNREACHABLE" || (ticketed && reason === "INVALID_CREDENTIAL"))) continue;
+          if (reason !== "UNREACHABLE") claims.delete(purpose);
+          else if (entry) keeper("host", entry)(claim); // It is the first secret of a new host, so `resumeHost` finds the room too.
           throw error;
         }
       }

@@ -36,8 +36,6 @@ const TERMINAL: ReadonlySet<ErrorCode> = new Set(["CLOSED", "EXPIRED", "KICKED",
 type Unnumbered<F> = F extends unknown ? Omit<F, "v" | "requestId"> : never;
 /** A frame that gets a reply, before it has a request ID. */
 export type Request = Unnumbered<Extract<ClientFrame, { requestId: string }>>;
-/** Attempts at a request that gets no answer on a connection that seems to work. */
-const INSIST_ATTEMPTS = 3;
 type Pending = { resolve: (reply: Reply) => void; reject: (error: ConnKitError) => void; cancel: () => void };
 export type Handlers = {
   /** Before anything else, on the first task after the application got the room. */
@@ -74,8 +72,8 @@ export class Session {
   #reconnects = 0;
   #handlers: Handlers | undefined;
   #backlog: (() => void)[] | undefined = [];
-  /** Requests waiting for the next connection. */
-  readonly #waiting = new Set<{ resolve: () => void; reject: (error: ConnKitError) => void }>();
+  /** Requests waiting for the next connection, in the order in which they were made. */
+  readonly #waiting = new Set<{ again: () => void; reject: (error: ConnKitError) => void }>();
   /** Requested by the application while there was no socket to say it on. */
   #farewell: "leave" | "close" | undefined;
   #farewellAttempts = 0;
@@ -156,25 +154,30 @@ export class Session {
   request(body: Request, waitMs = 0): Promise<Reply> {
     if (this.#state !== "online") return Promise.reject(this.error(this.#reason));
     const requestId = `r${++this.#requests}`;
+    const frame = { v: 1, requestId, ...body } as ClientFrame;
+    // The relay cannot answer a frame beyond its limit. It would drop the connection, again with every attempt.
+    const size = dataBytes(frame);
+    if (size === undefined) return Promise.reject(this.error("INVALID_DATA"));
+    if (size > (this.welcome.role === "host" ? LIMITS.hostFrameBytes : LIMITS.frameBytes)) return Promise.reject(this.error("TOO_LARGE"));
     return new Promise((resolve, reject) => {
       const cancel = this.#platform.after(waitMs + TIMEOUT_MS, () => this.#settle(requestId)?.reject(this.error("UNREACHABLE")));
       this.#pending.set(requestId, { resolve, reject, cancel });
-      this.#transmit({ v: 1, requestId, ...body } as ClientFrame);
+      this.#transmit(frame);
     });
   }
 
-  /** The same for a request that is safe to repeat. Tries again whenever the connection is back, until the session ends. */
-  async insist(body: Request): Promise<Reply> {
-    for (let attempt = 1; ; attempt++) {
-      try {
-        return await this.request(body);
-      } catch (error) {
-        const { code } = error as ConnKitError;
-        const lost = code === "DISCONNECTED" && this.#state !== "closed";
-        if (!lost && !(code === "UNREACHABLE" && attempt < INSIST_ATTEMPTS)) throw error;
-        if (this.#state === "reconnecting") await new Promise<void>((resolve, reject) => void this.#waiting.add({ resolve, reject }));
-      }
-    }
+  /**
+   * The same for a request that is safe to repeat. Tries again whenever the connection is back, until the session ends.
+   * That happens before the application hears of the connection, so an old request cannot undo what it does then.
+   */
+  insist(body: Request): Promise<Reply> {
+    return new Promise((resolve, reject) => {
+      const again = () => void this.request(body).then(resolve, (error: ConnKitError) => {
+        if (error.code === "DISCONNECTED" && this.#state === "reconnecting") this.#waiting.add({ again, reject });
+        else reject(error);
+      });
+      again();
+    });
   }
 
   /** Ends the session from this side. Nothing is delivered afterwards. */
@@ -250,10 +253,11 @@ export class Session {
     this.#ping(STARTUP_SAMPLES - 1);
     if (!again) return;
     this.#reconnects++;
+    const waiting = [...this.#waiting];
+    this.#waiting.clear();
+    for (const { again } of waiting) again();
     this.#deliver(() => this.#handlers?.frame(welcome));
     this.#deliver(() => this.#handlers?.state("online"));
-    for (const { resolve } of this.#waiting) resolve();
-    this.#waiting.clear();
   }
 
   /** Lets go of the socket, whatever state it is in. Nothing it still delivers is heard. */

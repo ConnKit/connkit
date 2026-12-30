@@ -1,5 +1,5 @@
 import type { HostRoom } from "@connkit/sdk";
-import { TABLE, type Cards } from "./app.ts";
+import { codeOf, TABLE, type Cards } from "./app.ts";
 import { deal, handOf, keep, newGame, play, rename, shuffled, tableOf, type Game } from "./game.ts";
 
 const random = (below: number) => crypto.getRandomValues(new Uint32Array(1))[0]! % below;
@@ -17,6 +17,8 @@ export class Dealer {
   readonly room: HostRoom<Cards>;
   #state: DealerState = { game: undefined };
   #work: Promise<unknown> = Promise.resolve();
+  /** A save is under way or its outcome is unknown, so what this page last told players may be out of date. */
+  #saving = false;
   readonly #listeners = new Set<() => void>();
 
   constructor(room: HostRoom<Cards>) {
@@ -98,18 +100,42 @@ export class Dealer {
       if (!game) return;
       const next = change(game);
       if (next === game) return;
+      this.#saving = true;
       try {
         await this.#seat(next);
-        await this.room.checkpoint(next);
+        await this.#save(next);
         this.#set({ game: next });
       } catch (problem) {
-        // Perhaps saved, perhaps not. Nobody was told, so the game goes on from before, and the next save replaces it.
-        if (this.room.connected) this.#set({ game, problem });
+        if (this.room.stats.state !== "closed") this.#set({ game, problem });
       }
+      this.#saving = false;
       this.#publish(); // After a failure this gives players their card back.
     });
     this.#work = work;
     return work;
+  }
+
+  /**
+   * Without an answer it may have been saved or not, and a successor would go on from it if it was. So neither the old
+   * nor the new game may be shown until saving it again has succeeded.
+   */
+  async #save(game: Game): Promise<void> {
+    for (;;) {
+      try {
+        return void (await this.room.checkpoint(game));
+      } catch (error) {
+        if (!["DISCONNECTED", "UNREACHABLE"].includes(codeOf(error)!) || this.room.stats.state === "closed") throw error;
+        if (!this.room.connected) await new Promise<void>((resolve) => {
+          const done = () => {
+            stop();
+            end();
+            resolve();
+          };
+          const stop = this.room.onConnection((state) => void (state === "online" && done()));
+          const end = this.room.onClose(done);
+        });
+      }
+    }
   }
 
   /** Whoever leaves the table is out of the group before the next message to it. */
@@ -125,13 +151,13 @@ export class Dealer {
   /** Public things to everyone, a hand only to its player. */
   #publish(): void {
     const { game } = this.#state;
-    if (!game || !this.room.connected) return;
+    if (!game || this.#saving || !this.room.connected) return; // Follows as soon as it is saved.
     this.room.setState(tableOf(game)).catch(() => {}); // Repeated after a reconnect.
     for (const id of this.room.players.keys()) this.#show(id);
     if (game.phase === "playing") this.room.group(TABLE).send("turn", { round: game.round });
   }
   #show(id: string): void {
-    if (this.#state.game) this.room.players.get(id)?.send("hand", handOf(this.#state.game, id) ?? null);
+    if (this.#state.game && !this.#saving) this.room.players.get(id)?.send("hand", handOf(this.#state.game, id) ?? null);
   }
 
   get state(): DealerState {

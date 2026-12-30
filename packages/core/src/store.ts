@@ -46,8 +46,8 @@ export interface Store {
   create(room: RoomRecord, members: readonly MemberRecord[]): void;
   /** All or nothing. Throws `Fenced`, before calling `change`, unless `authority` is the current one. */
   write<T>(authority: Authority, change: (tx: Transaction) => T): T;
-  /** Forgets everything about a room, if it exists. */
-  remove(session: string): void;
+  /** Forgets everything about a room, if it exists. Throws `Fenced` unless `authority` is the current one. */
+  remove(authority: Authority): void;
   snapshot(session: string, kind: SnapshotKind): SnapshotRecord | undefined;
   response(session: string, collection: string, member: string, submission: string): ResponseRecord | undefined;
   /** What one member submitted, in order. */

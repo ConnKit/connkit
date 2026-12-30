@@ -70,3 +70,10 @@ test("recovery codes forgive how they were typed", () => {
 test("the error registry has text for every code", () => {
   for (const { message } of Object.values(ERRORS)) assert.match(message, /\.$/);
 });
+
+test("an answer with the longest IDs that a member may use can be read", () => {
+  const id = `${"p".repeat(LIMITS.idChars)}/${"x".repeat(LIMITS.idChars)}`;
+  const page = (item: string) => JSON.stringify({ v: 1, op: "page", requestId: "r", items: [{ id: item, member: "p1", data: 1, at: 0 }], next: "c.1", highWater: "c.1", hasMore: false });
+  assert.equal(parseServerFrame(page(id))?.op, "page");
+  assert.throws(() => parseServerFrame(page(`${id}x`)));
+});

@@ -505,6 +505,9 @@ importers:
       '@connkit/example-buzzer':
         specifier: workspace:*
         version: link:../../examples/buzzer
+      '@connkit/example-cards':
+        specifier: workspace:*
+        version: link:../../examples/cards
       '@connkit/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol

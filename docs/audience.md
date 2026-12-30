@@ -81,12 +81,12 @@ Proposed limits for load tests are eight simultaneous collections per room, 64 c
 
 ### Rules fixed in M3
 
-- `collection.get` returns the results too, so there is no `results` operation. With `ifRevision` an unchanged collection comes back as null.
+- `collection.get` returns the results too, so there is no `results` operation. `collection.read` is refused for a poll, since it would show who voted for what. With `ifRevision` an unchanged collection comes back as null.
 - Creation is repeated safely with a `key` that the client chooses. A submission ID is unique per member. The ID a host reads is `member/submission`.
 - Participants learn when a collection opens, closes or is no longer meant for them. They never see the target, revision or totals.
 - The deadline runs in wall-clock time, so it holds across a restart of the relay.
 - Reading does not notify anyone. The host is told when a collection closes by its deadline, not of each answer.
-- Limits: 8 open and 1,000 in the life of a room, 64 choices, 2 KiB per answer, 100 answers per member, 100 answers or 64 KiB per page, and 16 MiB of answers per room with 128 bytes counted on top of each. Beyond that FULL. A collection lasts up to 24 h. Closed ones are deleted after 30 min and then give EXPIRED.
+- Limits: 8 open and 1,000 in the life of a room, 64 choices, 2 KiB per answer, 100 answers per member, 100 answers or 64 KiB per page, and 16 MiB of answers per room with 128 bytes counted on top of each. Beyond that FULL. A collection lasts up to 24 h. Closed ones are deleted 30 min after they closed, even if the relay was off at the time, and then give EXPIRED.
 - Each admission is one commit. Batching is left to M7, when acknowledgment latency under load is measured.
 
 ## Storage decision
