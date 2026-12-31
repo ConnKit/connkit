@@ -221,7 +221,7 @@ These settle questions raised by [ADR 0001](decisions/0001-transport.md#resolve-
 - `POST /v1/apps/{app}/rooms` takes `maxPlayers`, `key` and `code`, all optional. The SDK always sends a `key`, a new secret of at least 32 characters. After a lost answer the same key gets another ticket for the same room, until the host's first frame after its welcome, also if the service was restarted meanwhile. After that it is refused. It never creates a second room.
 - `code` asks for a code of 4 to 16 letters and digits. If another room of the application has it, the answer is CODE_TAKEN.
 - An access key goes into the `Authorization` header as `Bearer ck_…`. It is needed for reserved codes, and for creating rooms at all if the application says so. It must never be in a page that others can load.
-- LIMIT_REACHED means that an allowance of the application is used up. It is terminal, and also ends rooms that are running when the monthly allowance for delivered bytes is. RATE_LIMITED is about one client or address and worth retrying later. FORBIDDEN is a matter of settings: origin, closed creation, a reserved code.
+- LIMIT_REACHED means that an allowance of the application is used up. It is terminal, and also ends rooms that are running when the monthly allowance for delivered bytes is. RATE_LIMITED is about one client or address and worth retrying later. So is TOO_MANY_ROOMS, for an address that has opened too many rooms without an access key. FORBIDDEN is a matter of settings: origin, closed creation, a reserved code.
 
 **Durability with a database**
 
