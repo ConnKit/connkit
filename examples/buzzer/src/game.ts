@@ -37,9 +37,13 @@ const number = (value: unknown): number => {
 const id = (data: unknown) => ({ id: text(record(data).id, 64) });
 const name: Validator<string> = (data) => text(data, NAME_LENGTH);
 
+/** For a page that uses another relay than the server it came from. */
+const setting = (name: string) => globalThis.document?.querySelector<HTMLMetaElement>(`meta[name="connkit-${name}"]`)?.content;
+const endpoint = setting("endpoint");
+
 /** Players can send anything, so the host checks every input. */
 export const app = createClient<Buzzer>({
-  appId: "buzzer",
+  appId: setting("app") ?? "buzzer", ...(endpoint ? { endpoint } : {}),
   validate: {
     input: {
       name,

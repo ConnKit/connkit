@@ -15,6 +15,7 @@
     "@connkit/sdk": "workspace:*",
     "@connkit/server": "workspace:*",
     "@connkit/store-sqlite": "workspace:*",
+    "@connkit/transport": "workspace:*",
     "@types/node": "catalog:",
     "playwright": "catalog:",
     "typescript": "catalog:"

@@ -81,6 +81,22 @@ Follow the [certificate steps](local-deployment.md#encrypt-the-connection).
 | [ ] | [ ] | E2 | Join over HTTPS with a mkcert certificate after installing its root on the phone | As E1 |
 | [ ] | [ ] | E3 | As E2 without installing the root | Note what the browser says, and whether the game works after continuing |
 
+## Managed service (M4)
+
+Needs the service on a public address with a certificate that phones trust, and two example apps on other domains that name it. See the runbooks in the private repository. None of this can be tried before it is deployed.
+
+| iOS | Android | ID | Do | Expect |
+| --- | --- | --- | --- | --- |
+| [ ] | [ ] | C1 | Join over mobile data, with the host on Wi-Fi, and play for 10 min | Works as on a local network. Note the round trip. |
+| [ ] | [ ] | C2 | Change from Wi-Fi to mobile data during a game | Same player within a few seconds |
+| [ ] | [ ] | C3 | Join from a network with a content filter, such as a school's or a company's | Note whether WebSockets get through |
+
+| Done | ID | Do | Expect |
+| --- | --- | --- | --- |
+| [ ] | C4 | Restart the service during a round | Everyone returns by themselves. Note how long it took. |
+| [ ] | C5 | Join with at least 20 phones on one venue Wi-Fi, which share one public address | Nobody is refused |
+| [ ] | C6 | Sign in to the console on a phone and a laptop, change a limit and end a room | Readable, and works with a password manager |
+
 ## Browsers and venue
 
 | Done | ID | Do | Expect |

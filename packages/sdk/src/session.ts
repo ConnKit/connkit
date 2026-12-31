@@ -31,7 +31,7 @@ const FROZEN_MS = 1_000;
 /** Unsent bytes at which `send` reports BACKPRESSURE instead of growing the browser's queue. */
 const MAX_BUFFERED = 256 * 1024;
 /** Nothing the client could retry changes these. */
-const TERMINAL: ReadonlySet<ErrorCode> = new Set(["CLOSED", "EXPIRED", "KICKED", "REPLACED", "STALE_HOST", "INVALID_CREDENTIAL", "VERSION_UNSUPPORTED", "NOT_FOUND"]);
+const TERMINAL: ReadonlySet<ErrorCode> = new Set(["CLOSED", "EXPIRED", "KICKED", "REPLACED", "STALE_HOST", "INVALID_CREDENTIAL", "VERSION_UNSUPPORTED", "NOT_FOUND", "LIMIT_REACHED"]);
 
 type Unnumbered<F> = F extends unknown ? Omit<F, "v" | "requestId"> : never;
 /** A frame that gets a reply, before it has a request ID. */

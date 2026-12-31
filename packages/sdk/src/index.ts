@@ -1,4 +1,4 @@
-export { createClient, type Client, type ClientOptions } from "./client.ts";
+export { createClient, type Client, type ClientOptions, type HostOptions } from "./client.ts";
 export { Box, Poll, Question, type Answer, type AnswerPage, type BoxSettings, type PollResults, type PollSettings } from "./collections.ts";
 export type { Clock, ClockStatus, Fired } from "./clock.ts";
 export type { Unsubscribe } from "./emitter.ts";

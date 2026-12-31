@@ -68,7 +68,7 @@ for (const name of ["room", "recovery", "adoption", "collections"]) {
         const frames: ServerFrame[] = [];
         const peer: Peer = { frames, closed: undefined, say: (text) => socket.receive(text), drop: () => socket.closed() };
         const socket = relay.connect({
-          send: (text) => void frames.push(JSON.parse(text)), close: (closeCode) => void (peer.closed ??= closeCode),
+          send: (text) => frames.push(JSON.parse(text)) > 0, close: (closeCode) => void (peer.closed ??= closeCode),
           ping: () => {}, abort: () => void (peer.closed ??= 1006),
         })!;
         return peer;

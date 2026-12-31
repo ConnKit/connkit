@@ -1,11 +1,12 @@
 import {
   byteLength, errorFrame, normalizeCode, normalizeCredential, parseClientFrame,
-  type Checked, type ClientFrame, type ErrorCode, type ServerFrame, type Welcome,
+  type Checked, type ClientFrame, type ErrorCode, type RoomStatus, type ServerFrame, type Welcome,
 } from "@connkit/protocol";
 import { Bucket, type Rate } from "./bucket.ts";
 import { COLLECTION_LIMITS, Collections, type CollectionFrame, type CollectionLimits } from "./collections.ts";
 import { Histogram } from "./metrics.ts";
-import type { Clock, Connection, Ids } from "./ports.ts";
+import { Outlet } from "./outlet.ts";
+import type { Clock, Connection, Ids, Usage } from "./ports.ts";
 import { Probe } from "./probe.ts";
 import { createRoom, HOST, step, type RoomEvent, type RoomState, type Step } from "./room.ts";
 import { Fenced, type Authority, type SnapshotRecord, type Store, type Transaction } from "./store.ts";
@@ -34,6 +35,8 @@ export type Limits = {
   /** Bytes a host may cause to be delivered in one room. */
   egressRate: Rate;
   collections: CollectionLimits;
+  /** How long a frame may wait for the commit it depends on before its connection is dropped. */
+  holdMs: number;
 };
 
 export const DEFAULT_LIMITS: Limits = {
@@ -52,6 +55,7 @@ export const DEFAULT_LIMITS: Limits = {
   hostRate: { perSecond: 200, burst: 400 },
   egressRate: { perSecond: 8 * 2 ** 20, burst: 16 * 2 ** 20 },
   collections: COLLECTION_LIMITS,
+  holdMs: 5_000,
 };
 
 /** Extra probes right after a bind, so that a baseline exists before the first round. */
@@ -65,7 +69,7 @@ const CLAIMS = 8;
 const RETIRED = 32;
 /** Until the next attempt to store something that has already happened. */
 const RETRY_MS = 1_000;
-/** Shortest secret that a claimant may choose for itself. */
+/** Shortest secret that a claimant, or the creator of a room, may choose for itself. */
 const CLAIM_CHARS = 32;
 
 /** Close code for every deliberate disconnect. The preceding `error` frame and the close reason carry the code. */
@@ -76,7 +80,22 @@ export const RESTART_CODE = 1012;
 export type Allocated = { sessionId: string; code: string; ticket: string; host: boolean };
 export type Result<T> = ({ ok: true } & T) | { ok: false; code: ErrorCode };
 
-type Bound = { connection: Connection; probe: Probe; heard: number; cancelBeat: () => void };
+export type CreateOptions = {
+  maxPlayers?: number | undefined;
+  /** Instead of a generated one. */
+  code?: string | undefined;
+  /** A secret the creator makes up. The same one gets another ticket for the same room after a lost answer. */
+  key?: string | undefined;
+  /** The digest of `key`, for a caller that knows only that. */
+  credential?: string | undefined;
+  /** For a caller that has already recorded the room under this ID, and with this epoch. */
+  session?: string | undefined;
+  epoch?: number | undefined;
+};
+/** Contains no codes, so that it can be shown to an operator. */
+export type RoomSummary = { session: string; app: string; status: "pending" | RoomStatus; players: number };
+
+type Bound = { connection: Outlet; probe: Probe; heard: number; cancelBeat: () => void };
 /** What the relay keeps beside the room state for each member. */
 type Seat = {
   socket?: Bound | undefined;
@@ -149,9 +168,12 @@ export class Relay {
   readonly #limits: Limits;
   readonly #store: Store;
   readonly #report: (error: unknown) => void;
+  readonly #usage: Usage | undefined;
   readonly #codes = new Map<string, Session>();
   readonly #sessions = new Map<string, Session>();
   readonly #grants = new Map<string, Grant>();
+  /** Rooms that ended while the store may still have them, by app and code. */
+  readonly #ending = new Map<string, string>();
   /** Refuses each socket that has not said hello yet. */
   readonly #strangers = new Set<(code: ErrorCode) => void>();
   readonly #delay = new Histogram();
@@ -162,13 +184,18 @@ export class Relay {
   #stopped = false;
 
   /** Takes over the rooms in `store`. `report` hears of commits that failed. */
-  constructor(options: { clock: Clock; ids: Ids; store: Store; limits?: Partial<Limits>; report?: (error: unknown) => void }) {
+  constructor(options: { clock: Clock; ids: Ids; store: Store; limits?: Partial<Limits>; report?: (error: unknown) => void; usage?: Usage }) {
     this.#clock = options.clock;
     this.#ids = options.ids;
     this.#store = options.store;
     this.#report = options.report ?? (() => {});
+    this.#usage = options.usage;
     this.#limits = { ...DEFAULT_LIMITS, ...options.limits };
     this.#restore();
+    this.#store.watch?.((id) => {
+      const session = this.#sessions.get(id);
+      if (session) this.#abandon(session);
+    });
   }
 
   get stats(): { rooms: number; tickets: number; strangers: number } {
@@ -183,16 +210,52 @@ export class Relay {
     return { relayDelayMs: this.#delay.summary, ...this.#counts, commitMs: this.#commits.summary, timing: { sockets: sockets.length, measured: rtts.length, slowestMs } };
   }
 
-  create(app: string, maxPlayers = this.#limits.players.default): Result<Allocated> {
+  create(app: string, { maxPlayers = this.#limits.players.default, code: wanted, key: secret, credential = secret === undefined ? undefined : this.#ids.digest(secret), session: id, epoch = 1 }: CreateOptions = {}): Result<Allocated> {
     if (this.#stopped) return { ok: false, code: "INTERNAL" };
-    if (!Number.isInteger(maxPlayers) || maxPlayers < 1 || maxPlayers > this.#limits.players.max) return { ok: false, code: "MALFORMED" };
+    const custom = wanted === undefined ? undefined : normalizeCode(wanted);
+    if (!Number.isInteger(maxPlayers) || maxPlayers < 1 || maxPlayers > this.#limits.players.max || (wanted !== undefined && custom === undefined)
+      || (secret !== undefined && secret.length < CLAIM_CHARS)) return { ok: false, code: "MALFORMED" };
+    const known = credential === undefined ? undefined : this.created(app, credential);
+    if (known !== undefined) return this.#grant(this.#sessions.get(known)!, HOST, credential);
+    // The creator has moved on to another secret, so whoever repeats this one is late or somebody else.
+    if (id !== undefined && this.#sessions.has(id)) return { ok: false, code: "INVALID_CREDENTIAL" };
     if (this.#codes.size >= this.#limits.rooms) return { ok: false, code: "FULL" };
-    let code = this.#ids.code();
+    if (custom !== undefined && this.#codes.has(key(app, custom))) return { ok: false, code: "CODE_TAKEN" };
+    let code = custom ?? this.#ids.code();
     for (let tries = 1; this.#codes.has(key(app, code)); tries++) {
       if (tries === 20) return { ok: false, code: "FULL" };
       code = this.#ids.code();
     }
-    return this.#grant(this.#track(app, code, createRoom(this.#ids.session(), this.#ids.clockEpoch(), maxPlayers)), HOST);
+    const session = this.#track(app, code, { ...createRoom(id ?? this.#ids.session(), this.#ids.clockEpoch(), maxPlayers), epoch });
+    if (credential !== undefined) {
+      this.#seat(session, HOST);
+      this.#keepSecrets(session, HOST, [credential]);
+    }
+    return this.#grant(session, HOST, credential);
+  }
+
+  /** The room that was created with a key of this digest, until its host has moved on to another secret. */
+  created(app: string, credential: string): string | undefined {
+    for (const session of this.#sessions.values()) if (session.app === app && session.secrets.get(credential) === HOST) return session.state.session;
+    return undefined;
+  }
+
+  /** The room that has this code now, or one that had it and is not yet gone from the store. */
+  locate(app: string, rawCode: string): string | undefined {
+    const session = this.#find(app, rawCode);
+    return typeof session === "string" ? this.#ending.get(key(app, normalizeCode(rawCode) ?? "")) : session.state.session;
+  }
+
+  get rooms(): RoomSummary[] {
+    return [...this.#sessions.values()].map(({ app, state: { session, status, participants } }) =>
+      ({ session, app, status: status as RoomSummary["status"], players: [...participants.values()].filter((seat) => seat !== "reserved").length }));
+  }
+
+  /** Ends a room for a reason outside of it. */
+  end(sessionId: string, code: ErrorCode): boolean {
+    const session = this.#sessions.get(sessionId);
+    if (session) this.#end(session, code);
+    return session !== undefined;
   }
 
   #track(app: string, code: string, state: RoomState): Session {
@@ -213,6 +276,7 @@ export class Relay {
       write: (change) => this.#write(session, change),
       attempt: (change) => this.#attempt(session, change),
       send: (to, frame) => this.#send(session, to, frame),
+      accepted: () => this.#usage?.accepted(session.app),
     }, records);
   }
 
@@ -221,7 +285,7 @@ export class Relay {
     for (const { room, members, collections } of this.#store.open()) {
       const left = room.deadline === null ? this.#limits.hostGraceMs : Math.min(room.deadline - this.#clock.wall(), this.#limits.hostGraceMs);
       if (left <= 0) {
-        this.#remove(room);
+        this.#discard(room);
         continue;
       }
       const players = members.filter(({ id }) => id !== HOST);
@@ -296,8 +360,9 @@ export class Relay {
   }
 
   /** Undefined when too many sockets are waiting to say hello. The transport then closes this one. */
-  connect(connection: Connection, only?: { host: true }): RelaySocket | undefined {
+  connect(transport: Connection, only?: { host: true }): RelaySocket | undefined {
     if (this.#stopped || this.#strangers.size >= this.#limits.strangers) return undefined;
+    const connection = new Outlet(transport, this.#clock, this.#limits.holdMs);
     let bound: { session: Session; member: string } | undefined;
     const settle = () => {
       this.#strangers.delete(refuse);
@@ -310,7 +375,7 @@ export class Relay {
     this.#strangers.add(refuse);
     const release = ({ session, member, credential }: Grant, code: ErrorCode) => {
       refuse(code);
-      if (credential === undefined) this.#apply(session, { type: "expire", member }); // The seat depended on this ticket.
+      if (credential === undefined || session.state.status === "pending") this.#apply(session, { type: "expire", member }); // The seat depended on this ticket.
     };
     const cancel = this.#clock.after(this.#limits.helloMs, () => refuse("INVALID_CREDENTIAL"));
 
@@ -324,7 +389,10 @@ export class Relay {
       if (!grant) return refuse("INVALID_CREDENTIAL");
       if (only && grant.member !== HOST) return release(grant, "FORBIDDEN");
       const refused = grant.adopts && this.#refuses(grant.session, grant.adopts);
-      if (refused) return refuse(refused);
+      if (refused) {
+        this.#enter(connection, grant.session); // The reason may be a takeover that is still being stored.
+        return refuse(refused);
+      }
       if (!this.#admit(grant)) return release(grant, "NOT_SAVED");
       settle();
       bound = grant;
@@ -348,6 +416,7 @@ export class Relay {
       },
       closed: () => {
         settle();
+        connection.forget();
         // Already unbound if the relay closed or replaced it, so a late close cannot disconnect anyone.
         if (bound && this.#current(bound, connection)) this.#lose(bound.session, bound.member);
       },
@@ -362,7 +431,7 @@ export class Relay {
     this.#removals.clear();
     for (const refuse of [...this.#strangers]) refuse(survives ? "INTERNAL" : "CLOSED");
     for (const session of [...this.#codes.values()]) {
-      if (survives && session.state.status !== "pending") this.#abandon(session);
+      if (survives) this.#abandon(session);
       else this.#end(session, "CLOSED");
     }
   }
@@ -384,8 +453,8 @@ export class Relay {
     const ticket = this.#ids.ticket();
     const cancel = this.#clock.after(this.#limits.ticketMs, () => {
       this.#redeem(ticket);
-      // A seat that has a secret does not depend on this ticket.
-      if (credential === undefined) this.#apply(session, { type: "expire", member });
+      // A seat that has a secret does not depend on this ticket, but a room that never had a host does.
+      if (credential === undefined || session.state.status === "pending") this.#apply(session, { type: "expire", member });
     });
     this.#grants.set(ticket, { session, member, credential, cancel, ...(adopts ? { adopts } : {}) });
     if (adopts) session.claims.push(ticket);
@@ -405,7 +474,7 @@ export class Relay {
     return grant;
   }
 
-  #current({ session, member }: { session: Session; member: string }, connection: Connection): Bound | undefined {
+  #current({ session, member }: { session: Session; member: string }, connection: Outlet): Bound | undefined {
     const socket = session.seats.get(member)?.socket;
     return socket?.connection === connection ? socket : undefined;
   }
@@ -440,7 +509,14 @@ export class Relay {
     return true;
   }
 
-  #bind({ session, member, credential, adopts }: Grant, connection: Connection): void {
+  /** From here on nothing reaches the client before what it depends on is stored. */
+  #enter(connection: Outlet, { app, state: { session } }: Session): void {
+    const usage = this.#usage;
+    connection.enter((then) => this.#store.settled(session, then), usage && ((bytes) => usage.delivered(app, bytes)));
+  }
+
+  #bind({ session, member, credential, adopts }: Grant, connection: Outlet): void {
+    this.#enter(connection, session);
     const seat = session.seats.get(member)!;
     const replaced = seat.socket;
     if (replaced) {
@@ -451,12 +527,13 @@ export class Relay {
       this.#counts.adoptions++;
       if (seat.ticket !== undefined) this.#redeem(seat.ticket);
       this.#endTransfer(session);
-    } else if (credential !== undefined) {
+    } else if (credential !== undefined && session.state.status !== "pending") {
       this.#counts.resumes++;
       if (replaced) this.#counts.replaced++;
     }
     seat.cancelGrace?.();
     seat.cancelGrace = undefined;
+    this.#usage?.connected(session.app);
 
     const at = this.#clock.now();
     seat.socket = { connection, probe: new Probe(), heard: at, cancelBeat: () => {} };
@@ -501,15 +578,15 @@ export class Relay {
     }
   }
 
-  #write<T>(session: Session, change: (tx: Transaction) => T): T {
+  #write<T>(session: Session, change: (tx: Transaction) => T, required = false): T {
     const started = this.#clock.now();
-    const result = this.#store.write(authorityOf(session.state), change);
+    const result = this.#store.write(authorityOf(session.state), change, required);
     this.#commits.record(this.#clock.now() - started);
     return result;
   }
 
-  #attempt(session: Session, change: (tx: Transaction) => void): boolean {
-    return this.#guard(session, () => void this.#store.write(authorityOf(session.state), change));
+  #attempt(session: Session, change: (tx: Transaction) => void, required = false): boolean {
+    return this.#guard(session, () => void this.#store.write(authorityOf(session.state), change, required));
   }
 
   #wall(at: number): number {
@@ -537,6 +614,7 @@ export class Relay {
   #unbind(session: Session, member: string): void {
     const seat = session.seats.get(member);
     if (!seat?.socket) return;
+    this.#usage?.disconnected(session.app);
     seat.socket.cancelBeat();
     // Markers answer to one connection. The next host socket has to ask again.
     if (member === HOST) {
@@ -587,7 +665,7 @@ export class Relay {
     session.transfer = undefined;
   }
 
-  #receive(session: Session, member: string, connection: Connection, text: string | null): void {
+  #receive(session: Session, member: string, connection: Outlet, text: string | null): void {
     const socket = this.#current({ session, member }, connection);
     if (!socket) return; // Replaced, kicked, left or ended, with frames still in flight.
     const at = this.#clock.now();
@@ -607,7 +685,7 @@ export class Relay {
   }
 
   #dispatch(session: Session, member: string, { connection, probe }: Bound, seat: Seat, text: string | null, at: number): void {
-    const reply = (frame: ServerFrame) => connection.send(JSON.stringify(frame));
+    const reply = (frame: ServerFrame) => connection.send(JSON.stringify(frame), needsOf(frame));
     const checked: Checked<ClientFrame> = text === null ? { ok: false, code: "MALFORMED" } : parseClientFrame(text);
     const requestId = checked.ok ? requestIdOf(checked.value) : checked.requestId;
     // A goodbye always counts. Its sender is gone before it could hear that it was refused.
@@ -693,7 +771,7 @@ export class Relay {
   #send(session: Session, to: readonly string[], frame: ServerFrame): void {
     if (to.length === 0) return;
     const text = JSON.stringify(frame);
-    for (const id of to) session.seats.get(id)?.socket?.connection.send(text);
+    for (const id of to) session.seats.get(id)?.socket?.connection.send(text, needsOf(frame));
   }
 
   /** Inputs are stamped as they are dispatched, so once the clock is past the deadline no earlier stamp can follow. */
@@ -714,8 +792,9 @@ export class Relay {
     const requestId = event.type === "frame" ? event.frame.requestId : undefined;
     const deadline = state.status === "active" ? null : before.status === "active" ? this.#clock.now() + this.#limits.hostGraceMs : session.deadline;
     // A host is told that a kick or a change of groups failed. Anything else happens whether or not it can be saved.
-    const saved = this.#save(session, state, deadline);
-    if (!saved && event.type === "frame" && (event.frame.op === "kick" || event.frame.op === "group")) {
+    const optional = event.type === "frame" && (event.frame.op === "kick" || event.frame.op === "group");
+    const saved = this.#save(session, state, deadline, !optional);
+    if (!saved && optional) {
       this.#send(session, [event.member], errorFrame("NOT_SAVED", requestId));
       return { state: session.state, effects: [], error: "NOT_SAVED" };
     }
@@ -730,19 +809,26 @@ export class Relay {
     // A new host device gets its own time to restore, even if the room was already waiting for one.
     const handedOver = state.generation !== before.generation;
     if ((state.status !== before.status || handedOver) && state.status !== "ended") this.#moved(session);
+    // First, so that nobody hears that it is over before that is certain.
+    if (result.effects.some(({ type }) => type === "end")) this.#remove(session);
+    // Whether this member gets a message to the group depends on what is being stored.
+    if (event.type === "frame" && event.frame.op === "group" && state !== before) session.seats.get(event.frame.member)?.socket?.connection.fence();
     for (const effect of result.effects) {
       if (effect.type === "send") {
         const { frame, to } = effect;
         // A host's message changes no state, so it can still be refused here, where its true cost is known.
         if (frame.op === "message" && frame.from === HOST && !this.#afford(session, JSON.stringify(frame), to.length)) {
           this.#send(session, [HOST], errorFrame("RATE_LIMITED", requestId));
-        } else this.#send(session, to, frame);
+        } else {
+          if (frame.op === "message") this.#usage?.accepted(session.app);
+          this.#send(session, to, frame);
+        }
       } else if (effect.type === "mark") {
         this.#mark(session, effect.requestId, effect.deadline);
       } else if (effect.type === "drop") {
         this.#drop(session, effect.member, effect.code);
       } else {
-        this.#end(session, effect.code);
+        this.#close(session, effect.code);
       }
     }
     if (event.type === "frame" && event.frame.op === "transfer" && event.member === HOST) {
@@ -753,7 +839,7 @@ export class Relay {
   }
 
   /** Commits what a step changed that has to outlive this process. False if it could not. */
-  #save(session: Session, after: RoomState, deadline: number | null): boolean {
+  #save(session: Session, after: RoomState, deadline: number | null, required: boolean): boolean {
     const before = session.state;
     if (before.status === "pending" || after.status === "ended") return true; // Not stored yet, or about to be removed.
     const gone = before.participants === after.participants ? []
@@ -765,7 +851,7 @@ export class Relay {
       for (const id of [...gone, ...session.owed]) tx.removeMember(id);
       for (const id of regrouped) tx.member({ id, secrets: session.seats.get(id)!.secrets, groups: after.groups.get(id) ?? [] });
       if (deadline !== session.stored) tx.room({ deadline: deadline === null ? null : this.#wall(deadline) });
-    }));
+    }, required));
     if (saved) {
       session.owed.clear();
       session.stored = deadline;
@@ -781,15 +867,23 @@ export class Relay {
     const saved = this.#attempt(session, (tx) => {
       for (const id of owed) tx.removeMember(id);
       if (deadline !== session.stored) tx.room({ deadline: deadline === null ? null : this.#wall(deadline) });
-    });
+    }, true);
     if (saved) {
       owed.clear();
       session.stored = deadline;
     } else if (session.state.status !== "ended") session.cancelRetry = this.#clock.after(RETRY_MS, () => this.#settle(session));
   }
 
+  #remove(session: Session): void {
+    const slot = key(session.app, session.code);
+    const { session: id } = session.state;
+    this.#discard(authorityOf(session.state));
+    this.#ending.set(slot, id);
+    this.#store.settled(id, () => void (this.#ending.get(slot) === id && this.#ending.delete(slot)));
+  }
+
   /** Until it worked. A room that has ended must not come back with the next process. */
-  #remove(room: Authority): void {
+  #discard(room: Authority): void {
     try {
       this.#store.remove(room);
     } catch (error) {
@@ -798,11 +892,11 @@ export class Relay {
       if (error instanceof Fenced || this.#stopped) return;
       const cancel = this.#clock.after(RETRY_MS, () => {
         this.#removals.delete(again);
-        this.#remove(room);
+        this.#discard(room);
       });
       const again = () => {
         cancel();
-        this.#remove(room);
+        this.#discard(room);
       };
       this.#removals.add(again);
     }
@@ -823,7 +917,12 @@ export class Relay {
   }
 
   #end(session: Session, code: ErrorCode): void {
-    this.#remove(authorityOf(session.state));
+    this.#remove(session);
+    this.#close(session, code);
+  }
+
+  /** For a room that is being removed from the store. */
+  #close(session: Session, code: ErrorCode): void {
     this.#forget(session);
     for (const member of [...session.seats.keys()]) this.#drop(session, member, code);
   }
@@ -832,8 +931,7 @@ export class Relay {
   #abandon(session: Session): void {
     this.#forget(session);
     for (const member of [...session.seats.keys()]) {
-      const connection = session.seats.get(member)!.socket?.connection;
-      connection?.close(RESTART_CODE, "");
+      session.seats.get(member)!.socket?.connection.cut(RESTART_CODE);
       this.#drop(session, member);
     }
   }
@@ -860,7 +958,14 @@ const isKept = (frame: ClientFrame): frame is KeptFrame => ["checkpoint", "state
 const isCollection = (frame: ClientFrame): frame is CollectionFrame => frame.op.startsWith("collection.");
 const requestIdOf = (frame: ClientFrame): string | undefined => ("requestId" in frame ? frame.requestId : undefined);
 
-function farewell(connection: Connection, code: ErrorCode): void {
+/** What has to be stored before a frame may leave. Order within a connection is kept in any case, except for clock samples. */
+function needsOf(frame: ServerFrame): "commit" | "turn" | "nothing" {
+  if (frame.op === "pong") return "nothing"; // Waiting would falsify the measurement.
+  const live = frame.op === "message" || frame.op === "marked" || frame.op === "timing" || (frame.op === "error" && (frame.code === "NOT_SAVED" || frame.code === "RATE_LIMITED"));
+  return live ? "turn" : "commit";
+}
+
+function farewell(connection: Outlet, code: ErrorCode): void {
   connection.send(JSON.stringify(errorFrame(code)));
   connection.close(CLOSE_CODE, code);
 }

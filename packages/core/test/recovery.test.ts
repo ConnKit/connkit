@@ -375,7 +375,7 @@ test("the store never sees a secret, and the bigger endpoint takes only hosts", 
   const other = setup();
   const r = other.room();
   const frames: any[] = [];
-  const socket = other.relay.connect({ send: (text) => void frames.push(JSON.parse(text)), ping: () => {}, close: () => {}, abort: () => {} }, { host: true })!;
+  const socket = other.relay.connect({ send: (text) => frames.push(JSON.parse(text)) > 0, ping: () => {}, close: () => {}, abort: () => {} }, { host: true })!;
   socket.receive(JSON.stringify({ v: 1, op: "hello", ticket: ok(other.relay.join("quiz", r.code)).ticket }));
   assert.equal(frames[0].code, "FORBIDDEN");
   r.host.say({ op: "close", requestId: "c" });
@@ -387,9 +387,9 @@ test("what happened while the store failed is stored later, so a restart neither
   const memory = new MemoryStore();
   const store = Object.assign(Object.create(memory) as Store, {
     durability: "disk", open: () => memory.open(), create: memory.create.bind(memory), snapshot: memory.snapshot.bind(memory), submitted: memory.submitted.bind(memory),
-    write: ((...args: Parameters<Store["write"]>) => {
+    write: ((authority, change) => {
       if (broken) throw new Error("disk full");
-      return memory.write(...args);
+      return memory.write(authority, change);
     }) as Store["write"],
     remove: (room: Parameters<Store["remove"]>[0]) => {
       if (broken) throw new Error("disk full");

@@ -81,5 +81,11 @@ export class MemoryStore implements Store {
     return this.#rooms.get(session)?.responses.get(collection)?.all.slice(after, Math.min(until, after + limit)) ?? [];
   }
 
+  /** Every call returns after its commit. */
+  settled(_session: string, then: () => void): () => void {
+    then();
+    return () => {};
+  }
+
   close(): void {}
 }

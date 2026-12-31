@@ -26,7 +26,12 @@ export function normalizeCredential(credential: string): string | undefined {
   return /^[A-Z0-9]{8,64}$/.test(normalized) ? normalized : undefined;
 }
 
-export type CreateRequest = { maxPlayers?: number };
+/**
+ * `key` is a new secret of at least 32 characters that the client makes up. After a lost answer the same one gets
+ * another ticket for the same room, until the host has confirmed its welcome. `code` asks for that code instead of a
+ * random one. A managed application may require an `authorization` header for that, or for creating rooms at all.
+ */
+export type CreateRequest = { maxPlayers?: number; key?: string; code?: string };
 export type JoinRequest = { code: string };
 export type ResumeRequest = { credential: string };
 /**

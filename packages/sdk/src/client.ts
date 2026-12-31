@@ -23,9 +23,20 @@ export type ClientOptions<A extends AppEvents> = {
   store?: SessionStore | null;
 };
 
+export type HostOptions = {
+  maxPlayers?: number;
+  /** 4 to 16 letters and digits, instead of a random code. Rejects with CODE_TAKEN while another room uses it. */
+  code?: string;
+  /**
+   * An access key of a managed application, for reserved codes and applications that require one. A secret: let the
+   * person who hosts enter it, and never put it into a page that others can load.
+   */
+  accessKey?: string;
+};
+
 export type Client<A extends AppEvents> = {
   /** Creates a room and resolves once players can join it. */
-  host(options?: { maxPlayers?: number }): Promise<HostRoom<A>>;
+  host(options?: HostOptions): Promise<HostRoom<A>>;
   join(code: string): Promise<Participant<A>>;
   /**
    * Returns to the room this tab was in before it was reloaded or discarded, as the same participant. Undefined if
@@ -92,10 +103,10 @@ export function createClientOn<A extends AppEvents>(platform: Platform, options:
     };
   }
 
-  async function post(path: string, body: object, timeoutMs = TIMEOUT_MS): Promise<unknown> {
+  async function post(path: string, body: object, timeoutMs = TIMEOUT_MS, authorization?: string): Promise<unknown> {
     let response: { ok: boolean; text: string };
     try {
-      response = await platform.post(new URL(path, endpoint), JSON.stringify(body), timeoutMs);
+      response = await platform.post(new URL(path, endpoint), JSON.stringify(body), timeoutMs, authorization);
     } catch (cause) {
       throw new ConnKitError("UNREACHABLE", messages, { cause });
     }
@@ -131,6 +142,28 @@ export function createClientOn<A extends AppEvents>(platform: Platform, options:
 
   /** Claims of adoptions that did not come to an end. One of them may have won, and only the same one can find out. */
   const claims = new Map<string, string>();
+
+  /** Asks for the seat of the host with a secret of our own, so that a lost answer does not lose the seat. */
+  async function claimed(claim: string, ask: () => Promise<unknown>): Promise<HostRoom<A>> {
+    let entry: Omit<Remembered, "resume"> | undefined;
+    for (let attempt = 1; ; attempt++) {
+      let ticketed = false;
+      try {
+        const room = await ask();
+        if (!isCreatedRoom(room)) throw new ConnKitError("INVALID_DATA", messages);
+        const { sessionId, code, joinOrigin } = room;
+        entry = { session: sessionId, code, ...(joinOrigin === undefined ? {} : { joinOrigin }) };
+        ticketed = true;
+        return hostRoom(await open(ticketFrom(room), "host", entry), code, joinOrigin);
+      } catch (error) {
+        const reason = (error as ConnKitError).code;
+        // The claim may have succeeded without us hearing of it. The same one then finds the seat it won.
+        if (attempt < REOPEN_ATTEMPTS && (reason === "UNREACHABLE" || (ticketed && reason === "INVALID_CREDENTIAL"))) continue;
+        if (reason === "UNREACHABLE" && entry) keeper("host", entry)(claim); // It is the first secret of a new host, so `resumeHost` finds the room too.
+        throw error;
+      }
+    }
+  }
 
   async function reopen(role: Role): Promise<{ session: Session; entry: Omit<Remembered, "resume"> } | undefined> {
     const saved = recall(role);
@@ -174,12 +207,14 @@ export function createClientOn<A extends AppEvents>(platform: Platform, options:
   }
 
   return {
-    async host({ maxPlayers } = {}) {
-      const room = await post(roomsPath(appId), maxPlayers === undefined ? {} : { maxPlayers });
-      if (!isCreatedRoom(room)) throw new ConnKitError("INVALID_DATA", messages);
-      const { sessionId, code, joinOrigin } = room;
-      const entry = { session: sessionId, code, ...(joinOrigin === undefined ? {} : { joinOrigin }) };
-      return hostRoom(await open(ticketFrom(room), "host", entry), code, joinOrigin);
+    async host({ maxPlayers, code, accessKey } = {}) {
+      const key = nonce(32);
+      const room = await claimed(key, () => post(roomsPath(appId), {
+        key, ...(maxPlayers === undefined ? {} : { maxPlayers }), ...(code === undefined ? {} : { code }),
+      }, TIMEOUT_MS, accessKey === undefined ? undefined : `Bearer ${accessKey}`));
+      // The first welcome was lost, and the relay takes this for a host who came back. There is nothing to restore yet.
+      if (room.status === "restoring") await room.ready({ restart: true });
+      return room;
     },
     async join(input) {
       const code = normalizeCode(input);
@@ -203,26 +238,13 @@ export function createClientOn<A extends AppEvents>(platform: Platform, options:
       const purpose = `${code} ${credential}`;
       const claim = claims.get(purpose) ?? nonce(32);
       claims.set(purpose, claim);
-      let entry: Omit<Remembered, "resume"> | undefined;
-      for (let attempt = 1; ; attempt++) {
-        let ticketed = false;
-        try {
-          const room = await post(adoptionsPath(appId), { code, credential, claim });
-          if (!isCreatedRoom(room)) throw new ConnKitError("INVALID_DATA", messages);
-          const { sessionId, joinOrigin } = room;
-          entry = { session: sessionId, code, ...(joinOrigin === undefined ? {} : { joinOrigin }) };
-          ticketed = true;
-          const session = await open(ticketFrom(room), "host", entry);
-          claims.delete(purpose);
-          return hostRoom(session, code, joinOrigin);
-        } catch (error) {
-          const reason = (error as ConnKitError).code;
-          // The claim may have succeeded without us hearing of it. The same one then finds the seat it won.
-          if (attempt < REOPEN_ATTEMPTS && (reason === "UNREACHABLE" || (ticketed && reason === "INVALID_CREDENTIAL"))) continue;
-          if (reason !== "UNREACHABLE") claims.delete(purpose);
-          else if (entry) keeper("host", entry)(claim); // It is the first secret of a new host, so `resumeHost` finds the room too.
-          throw error;
-        }
+      try {
+        const room = await claimed(claim, () => post(adoptionsPath(appId), { code, credential, claim }));
+        claims.delete(purpose);
+        return room;
+      } catch (error) {
+        if ((error as ConnKitError).code !== "UNREACHABLE") claims.delete(purpose);
+        throw error;
       }
     },
   };

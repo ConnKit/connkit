@@ -72,8 +72,8 @@ export class Outbox implements Connection {
     });
   }
 
-  send(text: string): void {
-    this.#write(Buffer.byteLength(text), (done) => this.#socket.send(text, done));
+  send(text: string): boolean {
+    return this.#write(Buffer.byteLength(text), (done) => this.#socket.send(text, done));
   }
 
   /** Counted like everything else. A client that never reads could otherwise pile these up. */
@@ -85,10 +85,13 @@ export class Outbox implements Connection {
     this.#write(data.length + CONTROL_BYTES, (done) => this.#socket.pong(data, false, done));
   }
 
-  #write(bytes: number, write: (done: () => void) => void): void {
-    if (this.#socket.readyState !== this.#socket.OPEN) return;
+  #write(bytes: number, write: (done: () => void) => void): boolean {
+    if (this.#socket.readyState !== this.#socket.OPEN) return false;
     const refused = this.stalled() ? "age" : this.#budget.refuses(this.#bytes, bytes);
-    if (refused) return this.#cut(refused);
+    if (refused) {
+      this.#cut(refused);
+      return false;
+    }
     this.#pending.push({ bytes, at: this.#clock.now() });
     this.#bytes += bytes;
     this.#budget.take(bytes, this.#bytes);
@@ -99,6 +102,7 @@ export class Outbox implements Connection {
       this.#bytes -= sent.bytes;
       this.#budget.used -= sent.bytes;
     });
+    return true;
   }
 
   close(code: number, reason: string): void {

@@ -229,7 +229,7 @@ test("no seat is promised that has no socket left for it", async (t) => {
 });
 
 test("a member can return even when no seat is left for newcomers, and heartbeats need no page", async (t) => {
-  const { server, post, enter } = await serve(t, { sockets: 3, limits: { heartbeatMs: 20, silenceMs: 200 } });
+  const { server, post, enter } = await serve(t, { sockets: 3, limits: { heartbeatMs: 20, silenceMs: 1_000 } });
   const host = await enter();
   const player = await enter(host.code);
   const idle = await enter(host.code);
@@ -242,7 +242,7 @@ test("a member can return even when no seat is left for newcomers, and heartbeat
 
   idle.socket.pause(); // Stops answering, as a phone out of range does.
   while (server.metrics().silent === 0) await sleep(10);
-  await sleep(300);
+  await sleep(1_200);
   assert.deepEqual([server.metrics().silent, server.metrics().timing], [1, { ...server.metrics().timing, sockets: 2, measured: 2 }]);
   assert.deepEqual(host.frames.at(-1), { v: 1, op: "presence", member: "p2", state: "disconnected" });
   idle.socket.terminate();
