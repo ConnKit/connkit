@@ -197,7 +197,7 @@ These settle questions raised by [ADR 0001](decisions/0001-transport.md#resolve-
 
 - The proof is a *recovery code*, which a host opts into and can replace or revoke, or a *transfer code*. Both have 16 letters and digits, about 77 bits. Case, spaces and dashes do not matter.
 - A recovery code works while the room is suspended and gets HOST_ACTIVE otherwise, which is worth retrying. It stays valid across adoptions.
-- `transfer` pauses the room before it returns a code. The host can still write a final checkpoint. The code works once within 5 min. `ready` cancels it, and so does a restart of the relay.
+- `transfer` pauses the room before it returns a code. The host can still write a final checkpoint. The code works once within 5 min. `ready` cancels it, and so does a restart of the relay or a move of the room to another one.
 - The claimant invents a secret of at least 32 characters, `claim`. The same claim gets another ticket after a lost answer, even if it has already won. The ticket is bound to the generation it was issued in, and proof, generation and status are checked again when it is used. Of several claimants the first to say hello wins, and the rest get STALE_HOST.
 - Winning raises the generation, and the former host's socket and secrets get STALE_HOST from then on, also after a restart. It is terminal. The SDK reports it once instead of creating a new room.
 - Every time a relay takes a room from its store, when it starts or later, it raises the room's epoch, resets `seq` and begins a new clock epoch. The store refuses writes with an old epoch or generation, so an overtaken process or host cannot write even if it still runs.

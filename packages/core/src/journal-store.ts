@@ -90,7 +90,10 @@ export class JournalStore implements Store {
 
   /**
    * Adds rooms that this process has taken over since, with their new epoch. The relay gets them with `open`. A room
-   * that is here already gives way only to a later epoch, which means that it had been lost in between.
+   * that is here already gives way only to a later epoch, which means that it had been lost in between. One that has
+   * ended here stays ended even if that is not committed yet, unless another process has owned it since.
+   *
+   * Take over a room only once at a time, and never one that the relay has created but not stored, as its host has not arrived.
    */
   load(rooms: readonly LoadedRoom[]): void {
     this.#refuseIfClosed();
@@ -101,6 +104,12 @@ export class JournalStore implements Store {
         known.superseded = true;
         known.cancelRetry();
         this.#entries.delete(room.session);
+        const ending = known.current?.batch.removed === true;
+        // One step is this takeover itself, so nobody else has had the room.
+        if ((ending || known.next?.batch.removed) && room.epoch === known.room.epoch + 1) {
+          this.#removeAgain(room, version, known.waiting, ending);
+          continue;
+        }
         this.#lost(room.session);
       }
       this.#memory.create(room, members);
@@ -244,6 +253,15 @@ export class JournalStore implements Store {
     this.#closed = true;
     for (const { cancelRetry } of this.#entries.values()) cancelRetry();
     this.#entries.clear();
+  }
+
+  /** Under the new epoch, since the database ignores a removal with the old one. Whoever waits for the removal goes on waiting. */
+  #removeAgain(room: RoomRecord, version: number, [ready, later]: [Waiting, Waiting], ending: boolean): void {
+    const entry = this.#track(room, version);
+    entry.waiting[1] = ending ? ready : later; // Otherwise `ready` waits for a write that is lost.
+    this.#batch(entry).removed = true;
+    this.#flush(room.session);
+    if (ending) entry.waiting[1] = later;
   }
 
   #checkDrained(): void {

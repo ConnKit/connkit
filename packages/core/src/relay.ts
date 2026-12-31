@@ -274,7 +274,6 @@ export class Relay {
     // Only a restored room can find its code in use. Its members come back by session, and newcomers reach the other room.
     const slot = key(app, code);
     if (!this.#codes.has(slot)) this.#codes.set(slot, session);
-    if (this.#ending.get(slot) === state.session) this.#ending.delete(slot);
     this.#sessions.set(state.session, session);
     return session;
   }
@@ -324,6 +323,8 @@ export class Relay {
 
   /** A room of an earlier process. Nobody is connected, and the time for a host to return goes on where it was. False if that is over. */
   #revive({ room, members, collections }: StoredRoom): boolean {
+    const slot = key(room.app, room.code);
+    if (this.#ending.get(slot) === room.session) this.#ending.delete(slot); // It ended here once, and another process had it since.
     const left = room.deadline === null ? this.#limits.hostGraceMs : Math.min(room.deadline - this.#clock.wall(), this.#limits.hostGraceMs);
     if (left <= 0) {
       this.#discard(room);

@@ -206,3 +206,56 @@ test("a journal lets a later epoch replace a room it had lost without noticing, 
   assert.equal(host.take().at(-1).op, "ack");
   assert.deepEqual(database.load([r.sessionId]).map(({ room, snapshots }) => [room.epoch, snapshots.length]), [[3, 1]]);
 });
+
+test("a room whose end is still being committed stays ended when it is taken over again, unless another process had it", () => {
+  for (const [takeovers, busy] of [[1, false], [1, true], [2, false]] as const) {
+    const { clock, ids } = setup().world;
+    const database = new FakeDatabase();
+    const waiting: (() => void)[] = [];
+    let slow = false;
+    const store = new JournalStore({ clock, backend: { commit: (batch, done) => {
+      const answer = () => done(database.commit(batch));
+      if (slow) waiting.push(answer);
+      else answer();
+    } } });
+    const s = setup({ world: { clock, ids, store } });
+    const r = s.room(1);
+    slow = true;
+    if (busy) r.host.say({ op: "checkpoint", requestId: "c", revision: 0, schema: 1, data: 1 }); // The removal has to wait for it.
+    r.host.say({ op: "close", requestId: "x" });
+    for (let i = 1; i < takeovers; i++) database.load();
+    store.load(database.load());
+    const alone = takeovers === 1;
+    assert.equal(s.relay.restore([r.sessionId])[0]!.outcome, alone ? "missing" : "restored");
+    assert.equal(r.players[0]!.take().length, 0);
+    for (let next; (next = waiting.shift()); ) next();
+    assert.equal(s.relay.stats.rooms, alone ? 0 : 1);
+    assert.equal(database.load().length, alone ? 0 : 1);
+    if (!alone) continue;
+    assert.equal(s.relay.locate("quiz", r.code), undefined);
+    // Those who wait hear that it is over, but never that the lost checkpoint was saved.
+    const heard = r.host.take().filter(({ op, requestId }) => op === "ack" && requestId === "c");
+    assert.deepEqual(heard, []);
+    if (!busy) assert.deepEqual(r.players[0]!.closed, [4000, "CLOSED"]);
+    s.wait(10_000);
+    assert.equal(s.clock.pending, 0);
+  }
+});
+
+test("a room that ended here, moved on and then expired is no longer located here", () => {
+  const { clock, ids } = setup().world;
+  const database = new FakeDatabase();
+  let slow = false;
+  const store = new JournalStore({ clock, backend: { commit: (batch, done) => void (slow || done(database.commit(batch))) } });
+  const s = setup({ world: { clock, ids, store } });
+  const r = s.room();
+  slow = true;
+  s.relay.end(r.sessionId, "CLOSED");
+  assert.equal(s.relay.locate("quiz", r.code), r.sessionId);
+  slow = false;
+  database.load();
+  store.load(database.load().map((row) => ({ ...row, room: { ...row.room, deadline: clock.wall() } })));
+  assert.deepEqual(s.relay.restore([r.sessionId]), [{ session: r.sessionId, outcome: "expired" }]);
+  assert.equal(s.relay.locate("quiz", r.code), undefined);
+  assert.equal(database.load().length, 0);
+});
