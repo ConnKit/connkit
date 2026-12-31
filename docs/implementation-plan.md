@@ -79,7 +79,7 @@ Keep dependency direction toward protocol and core. The SDK cannot import server
 
 **Gate** — Deploy two static apps on independent origins. Verify accounting isolation, concurrent same-code sessions, no private keys in bundles and bounded anonymous use. Restore a backup in staging.
 
-**Status** — Implemented and [tested on one machine](results/m4.md). **The gate is open**: nothing is deployed, and there is no staging environment to restore into. That needs a hosting provider and a domain. Periods for keeping data and the limits of the beta are proposed, not decided.
+**Status** — Implemented and deployed. The gate passes, as [recorded](results/m4.md), with headless Chromium in place of phones. Periods for keeping data and the limits of the beta are proposed, not decided.
 
 ## M5 — Multi-node operation
 

@@ -83,7 +83,7 @@ Follow the [certificate steps](local-deployment.md#encrypt-the-connection).
 
 ## Managed service (M4)
 
-Needs the service on a public address with a certificate that phones trust, and two example apps on other domains that name it. See the runbooks in the private repository. None of this can be tried before it is deployed.
+The service is deployed. Use the examples at [examples.connkit.dev](https://examples.connkit.dev), which allow 10 players in a room and 30 minutes. C5 needs a higher limit for its application first, and C4 a restart as in the runbooks of the private repository.
 
 | iOS | Android | ID | Do | Expect |
 | --- | --- | --- | --- | --- |

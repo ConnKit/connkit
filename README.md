@@ -144,7 +144,7 @@ function Lobby({ room }: { room: HostRoom<Quiz> }) {
 | [`packages/sdk`](packages/sdk) | Client for host and player pages |
 | [`packages/react`](packages/react) | React bindings |
 | [`apps/local`](apps/local) | The `connkit` command: relay and static files |
-| [`examples`](examples) | Static example apps: a buzzer with fair rounds, cards, voting and suggestions |
+| [`examples`](examples) | Static example apps: a buzzer with fair rounds, cards, voting and suggestions. [Try them](https://examples.connkit.dev) |
 | [`tests`](tests) | Cross-package, simulated network, browser and packaging tests |
 
 ## Design
