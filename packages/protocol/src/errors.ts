@@ -23,7 +23,8 @@ export const ERRORS = {
   CLOSED: { retryable: false, message: "This room has ended." },
   KICKED: { retryable: false, message: "The host removed you from the room." },
   FULL: { retryable: true, message: "There is no space left. Try again later." },
-  RATE_LIMITED: { retryable: true, message: "Too many messages. Slow down and try again." },
+  RATE_LIMITED: { retryable: true, message: "Too many requests at once. Wait a moment and try again." },
+  TOO_MANY_ROOMS: { retryable: true, message: "Too many rooms were opened from this network. End one of them, or try again in a few minutes." },
   INTERNAL: { retryable: true, message: "Something went wrong on the relay." },
 } as const satisfies Record<string, { retryable: boolean; message: string }>;
 
