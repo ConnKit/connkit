@@ -19,8 +19,12 @@ const whole = (x: unknown): number => {
   return x as number;
 };
 
+/** For a page that uses another relay than the server it came from. */
+const setting = (name: string) => globalThis.document?.querySelector<HTMLMetaElement>(`meta[name="connkit-${name}"]`)?.content;
+const endpoint = setting("endpoint");
+
 export const app = createClient<Cards>({
-  appId: "cards",
+  appId: setting("app") ?? "cards", ...(endpoint ? { endpoint } : {}),
   // Raise this when an older page could no longer read what a newer one saves.
   checkpoint: { schema: 1 },
   validate: {

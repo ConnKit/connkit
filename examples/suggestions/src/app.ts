@@ -8,7 +8,11 @@ export interface Suggestions {
   state: { shown: string | null };
 }
 
-export const app = createClient<Suggestions>({ appId: "suggestions" });
+/** For a page that uses another relay than the server it came from. */
+const setting = (name: string) => globalThis.document?.querySelector<HTMLMetaElement>(`meta[name="connkit-${name}"]`)?.content;
+const endpoint = setting("endpoint");
+
+export const app = createClient<Suggestions>({ appId: setting("app") ?? "suggestions", ...(endpoint ? { endpoint } : {}) });
 /** Per player and question. */
 export const ANSWERS = 5;
 
