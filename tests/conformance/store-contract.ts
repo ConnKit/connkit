@@ -38,6 +38,18 @@ export function storeContract(name: string, create: (t: TestContext) => Subject 
     assert.deepEqual(stored!.collections, [collection("c1")]);
   });
 
+  test(`${name}: rooms can be taken over by name, and the others stay with their epoch`, async (t) => {
+    const { store, reopen } = await create(t);
+    for (const session of ["s1", "s2", "s3"]) store.create(room(session), [host]);
+    store.write(first, (tx) => tx.collection(collection("c1")));
+    const next = await reopen();
+    assert.deepEqual(next.open([]), []);
+    const [taken, ...others] = next.open(["nobody", "s1"]);
+    assert.deepEqual([taken, others], [{ room: { ...room("s1"), epoch: 2 }, members: [host], collections: [collection("c1")] }, []]);
+    next.write({ ...first, epoch: 2 }, (tx) => tx.room({ joined: 1 }));
+    assert.deepEqual(next.open(["s3"]).map(({ room }) => [room.session, room.epoch]), [["s3", 2]]);
+  });
+
   test(`${name}: only the current epoch and generation can write`, async (t) => {
     const { store, reopen } = await create(t);
     store.create(room("s1"), [host]);
