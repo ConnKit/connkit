@@ -98,7 +98,7 @@ Use TypeScript on Node.js with standard WebSockets and JSON text frames. Start w
 | HTTP operation | Request | Success |
 | --- | --- | --- |
 | POST /v1/apps/{app}/rooms | options, idempotency key, optional authorization | sessionId, code, relay URL, creator ticket |
-| POST /v1/apps/{app}/joins | code, optional admission proof | sessionId, relay URL, participant ticket |
+| POST /v1/apps/{app}/joins | code, idempotency key, optional admission proof | sessionId, relay URL, participant ticket |
 | POST /v1/sessions/{id}/resume | resume credential | current URL and replacement ticket |
 | POST /v1/apps/{app}/adoptions | code, recovery or transfer code, claim secret | single-use claim ticket. Recheck authority at claim. |
 
@@ -122,7 +122,7 @@ Connect to the returned endpoint over WSS. Send hello within five seconds. Keep 
 - Enforce frame limits before parsing, validate shapes at runtime and disable compression initially. Proposed limits are 16 KiB per event, 64 bytes per event name, 256 KiB per snapshot, 20 inputs/s per participant with burst 40. Apply aggregate byte and fan-out budgets as well.
 - One room owner serializes accepted inputs and assigns sequence numbers per owner epoch. Standard rooms preserve receipt order on a healthy connection. No replay after reconnect. A queued frame may be lost. Use application action IDs and acknowledgments for important actions. Never automatically resend a buzz.
 - Bound each outgoing queue by bytes and age. Coalesce replaceable snapshots only. Disconnect a slow consumer at 512 KiB or 2 s backlog and require resync. Signal host congestion and pause admission before exhausting memory.
-- Retry temporary failures with jittered exponential delays from 250 ms to 8 s. Refresh endpoint on owner change. Stop on EXPIRED, KICKED, STALE_HOST, INVALID_CREDENTIAL or VERSION_UNSUPPORTED. Surface FULL, RATE_LIMITED and HOST_AWAY with retry hints. Never silently replace a failed host resume with participant access.
+- Retry temporary failures with jittered exponential delays from 250 ms to 8 s. Refresh endpoint on owner change. Stop on a refusal that is [not retryable](#rules-fixed-in-m5), such as EXPIRED, KICKED, STALE_HOST, INVALID_CREDENTIAL or VERSION_UNSUPPORTED. Surface FULL, RATE_LIMITED and HOST_AWAY with retry hints. Never silently replace a failed host resume with participant access.
 
 ### Rules fixed in M1
 
@@ -238,7 +238,7 @@ These settle questions raised by [ADR 0001](decisions/0001-transport.md#resolve-
 - A process serves rooms under a lease of 15 s that it renews every 5 s. It stops by its own clock 2 s before the lease can run out, and checks that with every frame, so that also a suspended process stops. Another one takes over when the database says that the lease is over, and raises the epoch of every room it takes.
 - A relay takes rooms from its store when it starts, and can be told to restore named rooms while it serves others. Either way members, groups, resume secrets, snapshots and collections stay, and the deadline for a missing host stays where it was. A room that was active gets the full time.
 - Restoring a room that the relay serves already changes nothing. A room whose deadline has passed is removed. The limit on rooms does not apply to restored ones. If another room there has the same code, that one keeps it: members of the restored room still resume, but nobody can join or take it over by code.
-- Resuming at a relay that does not have the room gives EXPIRED, which is final. Whoever moves rooms has to hold such requests back, or answer with a retryable error, until the room has arrived.
+- Resuming at a relay that does not have the room gives EXPIRED, which is final, and joining there gives NOT_FOUND. Whoever moves rooms has to hold such requests back, or [refuse them as retryable](#rules-fixed-in-m5), until the room has arrived.
 
 **Limits and tenants**
 
@@ -246,6 +246,44 @@ These settle questions raised by [ADR 0001](decisions/0001-transport.md#resolve-
 - The limits on rooms hold for any number of simultaneous requests, because they are checked in the transaction that creates the room. Delivered bytes are counted in memory, so the monthly limit can be passed by what is already queued for sockets. A frame counts when a socket's queue takes it, even if the client then disappears. Usage belongs to the UTC day in which it happens.
 - If usage cannot be recorded for 10 min, no new rooms are created. Running ones go on.
 - An application or key of someone else answers like one that does not exist.
+
+### Rules fixed in M5
+
+[`refusals.json`](../packages/protocol/fixtures/refusals.json) and [`joins.json`](../packages/protocol/fixtures/joins.json) are normative where they cover a case. Everything here adds optional fields to v1, so it needs no new major version.
+
+**Refusals over HTTP**
+
+- An HTTP answer that is not a success has the body `{"code": "…", "retryable": true}`. `code` consists of up to 64 upper-case letters, digits and underscores, and starts with a letter. The status is for intermediaries and logs. Clients go by the body.
+- `retryable` is about the same request, unchanged. True means that it can succeed later. False means that it cannot, so the client stops and tells the person.
+- The flag decides, whatever the client knows about the code. A relay may send EXPIRED as retryable while a room is on its way to it.
+
+| Body | Meaning for the client |
+| --- | --- |
+| Known code with `retryable` | As the flag says |
+| Known code without it, from a relay before M5 | As the [error registry](../packages/protocol/src/errors.ts) says |
+| Unknown code with `retryable` | A general failure, INTERNAL in the SDK, that is retryable or not as the flag says |
+| Unknown code without it, or anything that is not such a body | Nothing is known about the request. Retryable, as if the relay had not been reached. |
+
+- A `retryable` that is not a boolean counts as absent.
+- A relay may introduce new codes, retryable or final. Clients from before M5 ignore the flag and go by the code. They take one that they do not know for a relay that cannot be reached, and go on trying. So while such clients are in use, a new final code leaves them reconnecting, and a known code with an unusual flag has its usual meaning for them.
+
+**Refusals over a socket**
+
+- `error` frames have always carried `retryable`. A refused `hello` is judged by it in the same way, with one exception: INVALID_CREDENTIAL is about the ticket there. The client asks for another one, and only the answer to that decides.
+- A close reason has no flag and means what the registry says.
+- On a connection that has been welcomed, `retryable` is about one message and never ends the membership. Only the known final codes do. After any other close the client resumes, and the HTTP answer decides.
+
+**Coming back**
+
+- A client that resumes repeats the request after a retryable refusal, with the delays above and for as long as the page is open. A final one ends the membership, and the client forgets its secret.
+
+**Joining**
+
+- `POST /v1/apps/{app}/joins` takes an optional `key`, a new secret of 32 to 128 characters that the client makes up. The same key gets another ticket for the same seat until the client's first frame after its welcome, also while the host is away or after a restart with a disk store. After that it stands for somebody new.
+- The key is also the first secret for `resume`. A client that has been given a `sessionId` uses that first. It posts the code again only after EXPIRED or INVALID_CREDENTIAL, which mean that it is not in the room.
+- A relay that knows about keys answers with `keyed: true`. One from before M5 ignores the key. After such an answer the client must not repeat a join whose socket failed, unless the ticket was refused with INVALID_CREDENTIAL, because the host may see it already.
+- A seat is given up when its ticket runs out unused, with a key as without.
+- The SDK's `join` repeats retryable refusals and lost answers with the delays above, for at most 20 s in total. Then it rejects with the last reason, which keeps its retry hint. Calling `join` again on the same client asks for the same seat.
 
 ## 5. Time and fairness
 

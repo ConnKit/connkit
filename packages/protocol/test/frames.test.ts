@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { ERRORS, LIMITS, normalizeCode, normalizeCredential, parseClientFrame, parseServerFrame } from "../src/index.ts";
+import { ERRORS, LIMITS, normalizeCode, normalizeCredential, parseClientFrame, parseRefusal, parseServerFrame } from "../src/index.ts";
 
 const load = (name: string) => JSON.parse(readFileSync(new URL(`../fixtures/${name}`, import.meta.url), "utf8"));
 
@@ -12,9 +12,15 @@ test("client frame fixtures are classified exactly", () => {
   }
 });
 
+test("refusal fixtures are read exactly, and state the registry's defaults", () => {
+  const { cases, retryable } = load("refusals.json");
+  for (const { name, text, result } of cases) assert.deepEqual(parseRefusal(text), result ?? undefined, name);
+  assert.deepEqual(retryable, Object.fromEntries(Object.entries(ERRORS).map(([code, entry]) => [code, entry.retryable])));
+});
+
 test("every relay frame in the room fixture satisfies the client's validator", () => {
   let count = 0;
-  for (const { expect } of ["room", "recovery", "adoption", "collections"].flatMap((name) => load(`${name}.json`).steps)) {
+  for (const { expect } of ["room", "recovery", "adoption", "collections", "joins"].flatMap((name) => load(`${name}.json`).steps)) {
     for (const frame of Object.values(expect).flat()) {
       assert.deepEqual(parseServerFrame(JSON.stringify(frame)), frame);
       count++;

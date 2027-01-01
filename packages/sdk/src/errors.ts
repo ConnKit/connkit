@@ -31,3 +31,6 @@ export class ConnKitError extends Error {
     if (options.event !== undefined) this.event = options.event;
   }
 }
+
+/** What an error says beyond its code, to report the same once more. */
+export const detailsOf = ({ retryable, cause }: ConnKitError): ErrorDetails => ({ retryable, cause });

@@ -1,4 +1,7 @@
-/** Every code the relay can send. Adding one is compatible: clients treat unknown codes as not retryable. */
+/**
+ * Every code the relay can send. Adding one is compatible, because a relay says with each whether it is retryable. What is
+ * stated here holds only where it does not.
+ */
 export const ERRORS = {
   MALFORMED: { retryable: false, message: "The message was not understood." },
   VERSION_UNSUPPORTED: { retryable: false, message: "This page is out of date. Reload it." },

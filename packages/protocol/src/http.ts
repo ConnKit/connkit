@@ -1,4 +1,5 @@
-import { isObject } from "./json.ts";
+import { ERRORS, isErrorCode, type ErrorCode } from "./errors.ts";
+import { isObject, parseJson } from "./json.ts";
 
 /** Path of the WebSocket endpoint on a relay that also serves discovery. */
 export const RELAY_PATH = "/v1/relay";
@@ -32,7 +33,11 @@ export function normalizeCredential(credential: string): string | undefined {
  * random one. A managed application may require an `authorization` header for that, or for creating rooms at all.
  */
 export type CreateRequest = { maxPlayers?: number; key?: string; code?: string };
-export type JoinRequest = { code: string };
+/**
+ * `key` is a new secret of at least 32 characters that the client makes up. The same one gets another ticket for the same
+ * seat, until the client has confirmed its welcome. It is also the seat's first resume credential.
+ */
+export type JoinRequest = { code: string; key?: string };
 export type ResumeRequest = { credential: string };
 /**
  * `credential` is a recovery code or a transfer code. `claim` is a new secret of at least 32 characters that the client
@@ -50,6 +55,30 @@ export type CreatedRoom = Allocation & {
   /** Where participants can reach this relay, when that differs from the host's own address. */
   joinOrigin?: string;
 };
+
+/** `keyed`: the relay knows the seat by the `key` of the request. One that does not say so ignored it, and would seat a repeated request twice. */
+export type JoinedRoom = Allocation & { keyed?: boolean };
+
+/** The body of every HTTP answer of a relay that is not a success. */
+export type Refusal = {
+  code: ErrorCode;
+  /** Whether the same request can succeed later without anything being changed about it. Relays before M5 leave it out. */
+  retryable: boolean;
+};
+
+/**
+ * Reads the body of an HTTP answer that is not a success. Undefined means that it says nothing about the request: it is
+ * not from a relay, or has a code from a newer one that does not say whether to retry. Such a failure is temporary.
+ * `unknown` is a code that this version does not know. It reads as a general failure.
+ */
+export function parseRefusal(body: string): (Refusal & { unknown?: string }) | undefined {
+  const raw = parseJson(body);
+  if (!isObject(raw) || typeof raw.code !== "string" || !/^[A-Z][A-Z0-9_]{0,63}$/.test(raw.code)) return undefined;
+  const { code } = raw;
+  const retryable = typeof raw.retryable === "boolean" ? raw.retryable : undefined;
+  if (isErrorCode(code)) return { code, retryable: retryable ?? ERRORS[code].retryable };
+  return retryable === undefined ? undefined : { code: "INTERNAL", retryable, unknown: code };
+}
 
 const text = (x: unknown): x is string => typeof x === "string" && x !== "";
 

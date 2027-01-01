@@ -79,7 +79,7 @@ test("a second host finishes the event of a lost one, the phones stay connected,
   await network.run(100);
   phones[1]!.player.send("point", { round: 1 });
   phones[0]!.player.send("point", { round: 1 });
-  await network.run(100);
+  await network.run(3_000); // A commit may fail and be repeated.
   assert.deepEqual(phones.map(({ log }) => log), [
     ["round 1", "total 1", "host away", "host back", "total 2"], ["round 1", "host away", "host back", "total 1"], ["round 1", "host away", "host back"],
   ]);

@@ -89,7 +89,7 @@ Keep dependency direction toward protocol and core. The SDK cannot import server
 
 **Gate** — No overlapping accepted ownership in fault traces. Reconnect to a replacement node without re-entering codes. Demonstrate graceful shutdown and rollback. Publish measured recovery time and persistence boundaries.
 
-**Status** — Started. A running relay can take over named rooms that another process left in their shared store, with `Relay.restore`. Deciding which process takes which rooms, and sending clients there, is still to be built. The managed service runs one process until then.
+**Status** — Started. A running relay can take over named rooms that another process left in their shared store, with `Relay.restore`. Refusals say whether to retry, so that a server can add error codes, and `join` waits out a restart or a move without taking two seats, as [specified](specification.md#rules-fixed-in-m5). Both were tried with the SDK and the relay from before this change, each against the new other side. Deciding which process takes which rooms, and sending clients there, is still to be built. The managed service runs one process until then.
 
 ## M6 — Commercial readiness
 

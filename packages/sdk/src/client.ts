@@ -1,12 +1,12 @@
 import {
-  adoptionsPath, APP_ID, isAllocation, isCreatedRoom, isErrorCode, isObject, joinsPath, normalizeCode, parseJson, resumePath, roomsPath,
-  type Allocation, type Role,
+  adoptionsPath, APP_ID, isAllocation, isCreatedRoom, isObject, joinsPath, normalizeCode, parseJson, parseRefusal, resumePath, roomsPath,
+  type Allocation, type JoinedRoom, type Role,
 } from "@connkit/protocol";
 import { ConnKitError, type Messages } from "./errors.ts";
 import { HostRoom, Participant, type AppEvents, type CheckpointOptions, type Validators } from "./rooms.ts";
 import { nonce } from "./nonce.ts";
 import { browser, type Platform, type SessionStore } from "./platform.ts";
-import { Session, TIMEOUT_MS, type Ticket } from "./session.ts";
+import { retryDelay, RETRY_TIMEOUT_MS, Session, TIMEOUT_MS, type Ticket } from "./session.ts";
 
 export type ClientOptions<A extends AppEvents> = {
   /** Lowercase letters, digits and hyphens. Rooms of different apps never mix, even with equal codes. */
@@ -37,6 +37,11 @@ export type HostOptions = {
 export type Client<A extends AppEvents> = {
   /** Creates a room and resolves once players can join it. */
   host(options?: HostOptions): Promise<HostRoom<A>>;
+  /**
+   * Enters a room as a new participant. Keeps trying for up to 20 s while the relay cannot be reached or says that a
+   * later attempt can work, for instance because it restarts, the host is away or the room is full. Then rejects with the
+   * last reason. Rejects at once if trying again cannot help, as with a wrong code. Never takes two seats.
+   */
   join(code: string): Promise<Participant<A>>;
   /**
    * Returns to the room this tab was in before it was reloaded or discarded, as the same participant. Undefined if
@@ -58,8 +63,19 @@ export type Client<A extends AppEvents> = {
 };
 
 const REOPEN_ATTEMPTS = 3;
+/** For `join` as a whole. Long enough for a relay to restart, or for another one to take over its rooms. */
+const JOIN_MS = 20_000;
+/** The last attempt gets at least this much of it. */
+const LAST_ATTEMPT_MS = 2_500;
 
+/** A seat that we asked for. `keyed`: the relay knows it by `key`, so that asking again is safe even if we got in. */
+type Seat = { readonly key: string; session?: string; keyed?: boolean };
 type Remembered = { session: string; resume: string; code: string; joinOrigin?: string };
+/** There is nothing to return to with this secret. */
+const isOver = (error: unknown): boolean => {
+  const { code, retryable } = error as ConnKitError;
+  return !retryable && (code === "EXPIRED" || code === "INVALID_CREDENTIAL" || code === "CLOSED");
+};
 const isRemembered = (x: unknown): x is Remembered => isObject(x) && [x.session, x.resume, x.code].every((field) => typeof field === "string");
 
 export function createClient<A extends AppEvents>(options: ClientOptions<A>): Client<A> {
@@ -110,11 +126,11 @@ export function createClientOn<A extends AppEvents>(platform: Platform, options:
     } catch (cause) {
       throw new ConnKitError("UNREACHABLE", messages, { cause });
     }
-    const result = parseJson(response.text);
-    if (response.ok) return result;
-    const code = isObject(result) ? result.code : undefined;
-    // Without a ConnKit code, something other than a relay answered.
-    throw new ConnKitError(isErrorCode(code) ? code : "UNREACHABLE", messages);
+    if (response.ok) return parseJson(response.text);
+    const refusal = parseRefusal(response.text);
+    if (!refusal) throw new ConnKitError("UNREACHABLE", messages);
+    const { code, retryable, unknown } = refusal;
+    throw new ConnKitError(code, messages, { retryable, ...(unknown === undefined ? {} : { cause: new Error(`The relay answered ${unknown}`) }) });
   }
 
   function ticketFrom({ relayUrl, ticket }: Allocation): Ticket {
@@ -132,12 +148,58 @@ export function createClientOn<A extends AppEvents>(platform: Platform, options:
     return ticketFrom(seat);
   }
 
-  function open(ticket: Ticket, role: Role, entry: Omit<Remembered, "resume">): Promise<Session> {
+  function open(ticket: Ticket, role: Role, entry: Omit<Remembered, "resume">, timeoutMs?: number): Promise<Session> {
     return Session.connect(ticket, {
       platform, messages, expected: { session: entry.session, role },
       renew: (resume, timeoutMs) => renew(entry.session, resume, timeoutMs),
       remember: keeper(role, entry),
-    });
+    }, timeoutMs);
+  }
+
+  /** Joins that gave up although trying again later can work. Joining again then asks for the same seat. */
+  const unsettled = new Map<string, Seat>();
+
+  async function enter(code: string): Promise<Participant<A>> {
+    const seat = unsettled.get(code) ?? { key: nonce(32) };
+    unsettled.delete(code); // Joining twice at the same time means two participants.
+    const until = platform.now() + JOIN_MS;
+    for (let failures = 0; ; failures++) {
+      const timeoutMs = () => Math.max(0, Math.min(failures ? RETRY_TIMEOUT_MS.rest : TIMEOUT_MS, until - platform.now()));
+      let dialling = false;
+      try {
+        const ticket = await ticketFor(seat, code, timeoutMs);
+        dialling = true;
+        return new Participant<A>(await open(ticket, "participant", { session: seat.session!, code }, timeoutMs()), validate);
+      } catch (cause) {
+        const error = cause as ConnKitError;
+        // A restart or a delay makes a ticket useless, which says nothing about the seat.
+        const stale = dialling && error.code === "INVALID_CREDENTIAL";
+        if (!error.retryable && !stale) throw error;
+        // The host may see us already, and this relay would take another attempt for somebody else.
+        if (dialling && !stale && !seat.keyed) throw error;
+        const left = until - platform.now() - LAST_ATTEMPT_MS;
+        if (left <= 0) {
+          unsettled.set(code, seat);
+          throw error;
+        }
+        await new Promise<void>((resolve) => void platform.after(Math.min(retryDelay(platform, failures), left), resolve));
+      }
+    }
+  }
+
+  async function ticketFor(seat: Seat, code: string, timeoutMs: () => number): Promise<Ticket> {
+    // By session first, since a code can pass to another room, and a relay that does not know the key may have the room by now.
+    if (seat.keyed) try {
+      return await renew(seat.session!, seat.key, timeoutMs());
+    } catch (error) {
+      if (!isOver(error)) throw error;
+      seat.keyed = false; // We were never let in, or are not in any more.
+    }
+    const answer = await post(joinsPath(appId), { code, key: seat.key }, timeoutMs());
+    if (!isAllocation(answer)) throw new ConnKitError("INVALID_DATA", messages);
+    seat.session = answer.sessionId;
+    seat.keyed = (answer as JoinedRoom).keyed === true;
+    return ticketFrom(answer);
   }
 
   /** Claims of adoptions that did not come to an end. One of them may have won, and only the same one can find out. */
@@ -169,24 +231,24 @@ export function createClientOn<A extends AppEvents>(platform: Platform, options:
     const saved = recall(role);
     if (!saved) return undefined;
     const { resume, ...entry } = saved;
-    const over = (error: unknown) => ["EXPIRED", "INVALID_CREDENTIAL", "CLOSED"].includes((error as ConnKitError).code);
     for (let attempt = 1; ; attempt++) {
       let ticket: Ticket;
       try {
         ticket = await renew(entry.session, resume);
       } catch (error) {
-        const taken = (error as ConnKitError).code === "STALE_HOST";
-        if (!taken && !over(error)) throw error;
-        keeper(role, entry, resume)(undefined);
-        if (taken) throw error; // Quietly starting a new room would leave two hosts who both think they run the event.
-        return undefined;
+        const over = isOver(error);
+        const { code, retryable } = error as ConnKitError;
+        // INTERNAL stands for a reason that this version does not know.
+        if (over || (!retryable && (code === "STALE_HOST" || code === "INTERNAL"))) keeper(role, entry, resume)(undefined);
+        if (over) return undefined;
+        throw error; // Quietly starting a new room after STALE_HOST would leave two hosts who both think they run the event.
       }
       try {
         return { session: await open(ticket, role, entry), entry };
       } catch (error) {
         // A ticket can expire or be overtaken, for instance by the last frame of the page before. Only the secret decides.
         if ((error as ConnKitError).code === "INVALID_CREDENTIAL" && attempt < REOPEN_ATTEMPTS) continue;
-        throw over(error) ? new ConnKitError("UNREACHABLE", messages, { cause: error }) : error;
+        throw isOver(error) ? new ConnKitError("UNREACHABLE", messages, { cause: error }) : error;
       }
     }
   }
@@ -219,9 +281,7 @@ export function createClientOn<A extends AppEvents>(platform: Platform, options:
     async join(input) {
       const code = normalizeCode(input);
       if (code === undefined) throw new ConnKitError("NOT_FOUND", messages);
-      const seat = await post(joinsPath(appId), { code });
-      if (!isAllocation(seat)) throw new ConnKitError("INVALID_DATA", messages);
-      return new Participant<A>(await open(ticketFrom(seat), "participant", { session: seat.sessionId, code }), validate);
+      return enter(code);
     },
     async resume(code) {
       if (code !== undefined && recall("participant")?.code !== normalizeCode(code)) return undefined;

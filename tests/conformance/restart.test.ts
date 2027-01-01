@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
+import { MemoryStore, type Store } from "@connkit/core";
 import { createClient, type HostRoom, type Poll } from "@connkit/sdk";
 import { proxy } from "../e2e/proxy.ts";
 import { startServer } from "../../apps/local/src/server.ts";
@@ -75,6 +79,72 @@ test("a relay that is killed keeps the room on disk, and a second host finishes 
   await until("the refusal", () => closed !== undefined);
   assert.deepEqual([closed, second.connected], ["STALE_HOST", true]);
   if (process.platform !== "win32") assert.equal((await stat(data)).mode & 0o777, 0o600);
+});
+
+test("a code entered while the relay restarts leads into the room once the host is back", async (t) => {
+  const path = join(await folder(t), "rooms.db");
+  const start = (port: number) => startServer({ port, host: "127.0.0.1", store: new SqliteStore(path) });
+  const first = await start(0);
+  const { port } = first;
+  const room = await at(port).host();
+  const joins: string[] = [];
+  room.onJoin(({ id }) => void joins.push(id));
+  await first.close();
+  const joining = at(port).join(room.code); // Nothing listens.
+  await sleep(400);
+  const second = await start(port);
+  t.after(async () => {
+    room.close(); // While there is someone to tell, or it would keep trying.
+    await sleep(50);
+    await second.close();
+  });
+  const phone = await joining;
+  await until("the player at the host", () => joins.length > 0);
+  await sleep(50);
+  assert.deepEqual([joins, phone.hostOnline], [[phone.id], true]);
+});
+
+test("a code entered while the room moves between two running relays leads to the new one", async (t) => {
+  // Outlives the relays, as a database does.
+  const store: Store = Object.assign(new MemoryStore(), { durability: "disk", close() {} } as const);
+  const [from, to] = [await startServer({ port: 0, host: "127.0.0.1", store }), await startServer({ port: 0, host: "127.0.0.1", store })];
+  let owner: number | undefined = from.port;
+  let refused = 0;
+  // Sends requests to the relay that has the room, and says that it is moving while none has.
+  const router = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    if (owner === undefined) {
+      refused++;
+      return void res.writeHead(503, { connection: "close" }).end('{"code":"ROOM_MOVING","retryable":true}');
+    }
+    const answer = await fetch(`http://127.0.0.1:${owner}${req.url}`, { method: "POST", headers: { "content-type": "application/json" }, body });
+    const seat = await answer.json() as { relayUrl?: string };
+    if (seat.relayUrl) seat.relayUrl = `ws://127.0.0.1:${owner}${seat.relayUrl}`;
+    res.writeHead(answer.status, { connection: "close" }).end(JSON.stringify(seat));
+  }).listen(0, "127.0.0.1");
+  await once(router, "listening");
+  const { port } = router.address() as AddressInfo;
+
+  const room = await at(port).host();
+  t.after(async () => {
+    room.close();
+    await sleep(50);
+    router.close();
+    await Promise.all([from.close(), to.close()]);
+  });
+  const joins: string[] = [];
+  room.onJoin(({ id }) => void joins.push(id));
+  const early = await at(port).join(room.code);
+  owner = undefined;
+  await from.close();
+  const joining = at(port).join(room.code);
+  await until("refusals", () => refused >= 3);
+  assert.deepEqual(to.relay.restore([room.sessionId]).map(({ outcome }) => outcome), ["restored"]);
+  owner = to.port;
+  const phone = await joining;
+  await until("everyone", () => room.connected && early.connected && joins.length === 2);
+  assert.deepEqual([joins, to.relay.rooms.map(({ players }) => players)], [[early.id, phone.id], [2]]);
 });
 
 test("the largest checkpoint fits through a host's connection, a larger one is refused before it is sent", async (t) => {

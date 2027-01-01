@@ -1,12 +1,15 @@
 import type { Allocated, Relay } from "@connkit/core";
-import { APP_ID, HOST_RELAY_PATH, isObject, parseJson, RELAY_PATH, type Allocation, type CreatedRoom, type ErrorCode } from "@connkit/protocol";
+import {
+  APP_ID, ERRORS, HOST_RELAY_PATH, isObject, parseJson, RELAY_PATH,
+  type Allocation, type CreatedRoom, type ErrorCode, type JoinedRoom, type Refusal,
+} from "@connkit/protocol";
 
 export type Answer = { status: number; body: object };
 
 const STATUS: Partial<Record<ErrorCode, number>> = {
   MALFORMED: 400, INVALID_CREDENTIAL: 401, NOT_FOUND: 404, HOST_AWAY: 409, STALE_HOST: 409, HOST_ACTIVE: 409, CODE_TAKEN: 409, FORBIDDEN: 403, EXPIRED: 410, TOO_LARGE: 413, RATE_LIMITED: 429, TOO_MANY_ROOMS: 429, LIMIT_REACHED: 429, INTERNAL: 500, FULL: 503,
 };
-export const refusal = (code: ErrorCode): Answer => ({ status: STATUS[code] ?? 400, body: { code } });
+export const refusal = (code: ErrorCode): Answer => ({ status: STATUS[code] ?? 400, body: { code, retryable: ERRORS[code].retryable } satisfies Refusal });
 
 export type Route = { operation: "rooms" | "joins" | "adoptions" | "resume"; id: string };
 
@@ -50,10 +53,11 @@ export function discover(relay: Relay, target: Route, text: string, full: boolea
     if (!created.ok) return refusal(created.code);
     return { status: 200, body: { ...seat(created), code: created.code, ...reach } satisfies CreatedRoom };
   }
-  if (typeof body.code !== "string") return refusal("MALFORMED");
-  const joined = relay.join(id, body.code);
+  const { code, key } = body;
+  if (typeof code !== "string" || !(key === undefined || isSecret(key))) return refusal("MALFORMED");
+  const joined = relay.join(id, code, key);
   if (!joined.ok) return refusal(joined.code);
-  return { status: 200, body: seat(joined) };
+  return { status: 200, body: { ...seat(joined), ...(key === undefined ? {} : { keyed: true }) } satisfies JoinedRoom };
 }
 
 /** The running room that a request is about. Its answer may rest on something the store has not committed yet. */

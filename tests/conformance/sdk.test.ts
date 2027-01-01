@@ -215,15 +215,11 @@ test("clocks, markers and round trips over real sockets", async () => {
   room.close();
 });
 
-test("errors are typed, retry hints are set and text can be replaced", async () => {
+test("errors are typed and text can be replaced", async () => {
   await assert.rejects(app({ messages: { NOT_FOUND: "Raum nicht gefunden" } }).join("ZZZZZZ"),
     (error: ConnKitError) => error.message === "Raum nicht gefunden" && error.code === "NOT_FOUND" && !error.retryable);
   await rejects(app().join("no"), "NOT_FOUND");
   await rejects(app().host({ maxPlayers: 0 }), "MALFORMED");
-  const room = await app().host({ maxPlayers: 1 });
-  await app().join(room.code);
-  await assert.rejects(app().join(room.code), (error: ConnKitError) => error.code === "FULL" && error.retryable);
-  room.close();
   await rejects(createClient({ appId: "quiz", endpoint: "http://127.0.0.1:1" }).host(), "UNREACHABLE");
   assert.throws(() => createClient({ appId: "Not Valid", endpoint }), TypeError);
   assert.throws(() => createClient({ appId: "quiz" }), /endpoint/);

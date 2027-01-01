@@ -1,7 +1,7 @@
 import { JournalStore, MemoryStore, Relay, type Clock, type Ids, type Limits, type RelaySocket, type Store } from "@connkit/core";
 import { FakeClock, FakeDatabase, sequentialIds } from "@connkit/core/testing";
 import { HOST_RELAY_PATH } from "@connkit/protocol";
-import { discover, roomOf, route } from "@connkit/transport";
+import { discover, roomOf, route, type Answer, type Route } from "@connkit/transport";
 import { createClientOn, type Client, type ClientOptions } from "../../packages/sdk/src/client.ts";
 import type { Platform } from "../../packages/sdk/src/platform.ts";
 import type { AppEvents } from "../../packages/sdk/src/rooms.ts";
@@ -27,6 +27,8 @@ export function random(seed: number): () => number {
 export class Network {
   readonly clock = new FakeClock(1_000);
   readonly random: () => number;
+  /** What stands between devices and the relay's HTTP side: a relay of another version, or a server that routes requests. */
+  front: (target: Route, body: string, relay: (body: string) => Answer) => Answer = (_, body, relay) => relay(body);
   readonly #limits: Partial<Limits>;
   readonly #ids: Ids = sequentialIds();
   /** Either outlives the relay process, as a disk does. The whole suite runs with each of the two. */
@@ -248,7 +250,7 @@ export class Device {
           if (!network.running) return reject(new Error("connection refused"));
           const target = route(url.pathname)!;
           const room = roomOf(network.relay, target, body);
-          const { status, body: answer } = discover(network.relay, target, body, false);
+          const { status, body: answer } = network.front(target, body, (text) => discover(network.relay, target, text, false));
           const reply = () => void clock.after(this.#delay("down"), this.#local(() => {
             if (this.#state !== "up" || (this.loseAnswers > 0 && this.loseAnswers--)) return;
             cancel();
