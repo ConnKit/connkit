@@ -12,23 +12,21 @@ This is the order in which ConnKit is being built. Plans can change, and there a
 | M2 | Reconnection, presence and a shared clock | Done |
 | M3 | A second host, saved state, groups, polls, React | Done |
 | M4 | The managed service, in private beta | Done |
-| M5 | Rooms that continue when a relay process is lost | In progress |
+| M5 | Rooms that continue when a relay process is lost | Done |
 | M6 | A managed service that is open to everyone | Planned |
 | M7 | Rooms for audiences of thousands | Planned |
 
-"Done" means built and tested in simulation and desktop Chromium. Several steps on [real devices](/docs/project/status/#what-has-not-been-tested) are still open for M1 to M4.
+"Done" means built and tested in simulation and desktop Chromium. Several steps on [real devices](/docs/project/status/#what-has-not-been-tested) are still open for M1 to M5.
 
-## In progress
+## Done last
 
-**M5: rooms that outlive a relay process.** When a relay process fails or is updated, another one should continue its rooms. Participants and hosts stay in the same room and enter no code again.
-
-The part on the side of the client is there already:
+**M5: rooms that outlive a relay process.** Where several relay processes share a store, another one can continue the rooms of one that fails or is updated. That has been tried in the staging environment of the managed service, and the `connkit` command does not do it. Participants and hosts stay in the same room and enter no code again. The SDK does its part:
 
 - Every refusal says whether trying again can help, in `retryable`.
 - `join` waits up to 30 seconds for a relay that restarts, without taking two seats.
 - A room can end or be left while the relay restarts, and the SDK repeats the request until it is confirmed.
 
-Every room resumed in nine managed service staging runs covering three kinds of relay node failure. The results also cover version changes and three recovery checks with Chrome on one iPhone. Android, the remaining real device checks, more phones during upgrades and many rooms at once still need testing. See the [M5 results](https://github.com/ConnKit/connkit/blob/main/docs/results/m5.md).
+Every room resumed in nine managed service staging runs covering three kinds of relay node failure. The results also cover version changes and three recovery checks with Chrome on one iPhone. See the [M5 results](https://github.com/ConnKit/connkit/blob/main/docs/results/m5.md).
 
 ## Planned
 
@@ -46,7 +44,8 @@ Every room resumed in nine managed service staging runs covering three kinds of 
 
 - Packages on npm: `@connkit/sdk`, `@connkit/react`, `@connkit/protocol` and `@connkit/server`, which has the `connkit` command.
 - An open-source licence.
-- Tests with real phones, in real venues.
+- Tests on Android and more iPhones, in real venues. So far, one iPhone has gone through [a few recovery checks](/docs/project/status/).
+- Load tests with many rooms and participants at once.
 
 ## Under consideration
 
