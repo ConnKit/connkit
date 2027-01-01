@@ -38,8 +38,8 @@ const MAX_BUFFERED = 256 * 1024;
 /** Codes that end an open connection's membership. Any other `error` there is about one message. */
 const TERMINAL: ReadonlySet<ErrorCode> = new Set(["CLOSED", "EXPIRED", "KICKED", "REPLACED", "STALE_HOST", "INVALID_CREDENTIAL", "VERSION_UNSUPPORTED", "NOT_FOUND", "LIMIT_REACHED"]);
 
-/** Whether a refusal says that coming back is over. An answer that makes no sense, as of a venue's login page, says nothing. */
-const isFinal = ({ code, retryable }: ConnKitError): boolean => retryable === false && code !== "INVALID_DATA";
+/** Whether a refusal says that trying again is over. An answer that makes no sense, as of a venue's login page, says nothing. */
+export const isFinal = ({ code, retryable }: ConnKitError): boolean => retryable === false && code !== "INVALID_DATA";
 
 type Unnumbered<F> = F extends unknown ? Omit<F, "v" | "requestId"> : never;
 /** A frame that gets a reply, before it has a request ID. */

@@ -6,7 +6,7 @@ import { ConnKitError, type Messages } from "./errors.ts";
 import { HostRoom, Participant, type AppEvents, type CheckpointOptions, type Validators } from "./rooms.ts";
 import { nonce } from "./nonce.ts";
 import { browser, type Platform, type SessionStore } from "./platform.ts";
-import { retryDelay, RETRY_TIMEOUT_MS, Session, TIMEOUT_MS, type Ticket } from "./session.ts";
+import { isFinal, retryDelay, RETRY_TIMEOUT_MS, Session, TIMEOUT_MS, type Ticket } from "./session.ts";
 
 export type ClientOptions<A extends AppEvents> = {
   /** Lowercase letters, digits and hyphens. Rooms of different apps never mix, even with equal codes. */
@@ -156,8 +156,10 @@ export function createClientOn<A extends AppEvents>(platform: Platform, options:
     }, timeoutMs);
   }
 
-  /** Joins that gave up although trying again later can work. Joining again then asks for the same seat. */
+  /** Joins that failed, by code. The host may see one of them, so joining again asks for the same seat. */
   const unsettled = new Map<string, Seat>();
+
+  const pause = (ms: number) => new Promise<void>((resolve) => void platform.after(ms, resolve));
 
   async function enter(code: string): Promise<Participant<A>> {
     const seat = unsettled.get(code) ?? { key: nonce(32) };
@@ -174,15 +176,16 @@ export function createClientOn<A extends AppEvents>(platform: Platform, options:
         const error = cause as ConnKitError;
         // A restart or a delay makes a ticket useless, which says nothing about the seat.
         const stale = dialling && error.code === "INVALID_CREDENTIAL";
-        if (!error.retryable && !stale) throw error;
-        // The host may see us already, and this relay would take another attempt for somebody else.
-        if (dialling && !stale && !seat.keyed) throw error;
+        // Once we may be in, something that is not a relay, such as a login page, is only in the way.
+        const passing = error.retryable || stale || (seat.keyed === true && !dialling && !isFinal(error));
+        // The host may see us already, and an older relay would take another attempt for somebody else.
+        const safe = !dialling || stale || seat.keyed;
         const left = until - platform.now() - LAST_ATTEMPT_MS;
-        if (left <= 0) {
+        if (!passing || !safe || left <= 0) {
           unsettled.set(code, seat);
           throw error;
         }
-        await new Promise<void>((resolve) => void platform.after(Math.min(retryDelay(platform, failures), left), resolve));
+        await pause(Math.min(retryDelay(platform, failures), left));
       }
     }
   }
@@ -217,11 +220,16 @@ export function createClientOn<A extends AppEvents>(platform: Platform, options:
         entry = { session: sessionId, code, ...(joinOrigin === undefined ? {} : { joinOrigin }) };
         ticketed = true;
         return hostRoom(await open(ticketFrom(room), "host", entry), code, joinOrigin);
-      } catch (error) {
-        const reason = (error as ConnKitError).code;
+      } catch (cause) {
+        const error = cause as ConnKitError;
         // The claim may have succeeded without us hearing of it. The same one then finds the seat it won.
-        if (attempt < REOPEN_ATTEMPTS && (reason === "UNREACHABLE" || (ticketed && reason === "INVALID_CREDENTIAL"))) continue;
-        if (reason === "UNREACHABLE" && entry) keeper("host", entry)(claim); // It is the first secret of a new host, so `resumeHost` finds the room too.
+        // INTERNAL includes reasons that this version does not know. The others are for the person to decide on.
+        const passing = error.retryable && (error.code === "UNREACHABLE" || error.code === "INTERNAL");
+        if (attempt < REOPEN_ATTEMPTS && (passing || (ticketed && error.code === "INVALID_CREDENTIAL"))) {
+          await pause(retryDelay(platform, attempt - 1));
+          continue;
+        }
+        if (!isFinal(error) && entry) keeper("host", entry)(claim); // It is the first secret of a new host, so `resumeHost` finds the room too.
         throw error;
       }
     }
@@ -236,11 +244,8 @@ export function createClientOn<A extends AppEvents>(platform: Platform, options:
       try {
         ticket = await renew(entry.session, resume);
       } catch (error) {
-        const over = isOver(error);
-        const { code, retryable } = error as ConnKitError;
-        // INTERNAL stands for a reason that this version does not know.
-        if (over || (!retryable && (code === "STALE_HOST" || code === "INTERNAL"))) keeper(role, entry, resume)(undefined);
-        if (over) return undefined;
+        if (isFinal(error as ConnKitError)) keeper(role, entry, resume)(undefined);
+        if (isOver(error)) return undefined;
         throw error; // Quietly starting a new room after STALE_HOST would leave two hosts who both think they run the event.
       }
       try {
@@ -303,7 +308,7 @@ export function createClientOn<A extends AppEvents>(platform: Platform, options:
         claims.delete(purpose);
         return room;
       } catch (error) {
-        if ((error as ConnKitError).code !== "UNREACHABLE") claims.delete(purpose);
+        if (isFinal(error as ConnKitError)) claims.delete(purpose);
         throw error;
       }
     },

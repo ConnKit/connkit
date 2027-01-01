@@ -483,3 +483,13 @@ test("a seat with a key whose admission cannot be saved does not stay taken", ()
   s.world.store.write = write;
   assert.equal(s.enter(ok(s.relay.join("quiz", r.code, KEY)).ticket).frames[0].op, "welcome");
 });
+
+test("whoever is kicked before hearing of its welcome is told so, and is not taken for somebody who never got in", () => {
+  const { relay, enter, room } = setup();
+  const r = room();
+  enter(ok(relay.join("quiz", r.code, KEY)).ticket);
+  r.host.say({ op: "kick", requestId: "k", member: "p1" });
+  assert.deepEqual(relay.resume(r.sessionId, KEY), { ok: false, code: "KICKED" });
+  assert.deepEqual(relay.join("quiz", r.code, KEY), { ok: false, code: "KICKED" });
+  ok(relay.join("quiz", r.code, KEY.toUpperCase())); // Coming back on purpose is allowed.
+});

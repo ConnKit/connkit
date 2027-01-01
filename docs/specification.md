@@ -275,15 +275,16 @@ These settle questions raised by [ADR 0001](decisions/0001-transport.md#resolve-
 
 **Coming back**
 
-- A client that resumes repeats the request after a retryable refusal, with the delays above and for as long as the page is open. A final one ends the membership, and the client forgets its secret.
+- A client that resumes repeats the request after a retryable refusal, with the delays above and for as long as the page is open. A final one ends the membership, and the client forgets its secret. An answer that makes no sense, such as a login page with status 200, is not a refusal and ends nothing.
+- Creating and adopting are repeated up to three times if the relay cannot be reached or gives an INTERNAL or unknown retryable code. Other retryable codes, such as HOST_ACTIVE, go to the application. The client keeps its claim until a final refusal, because the claim may have won.
 
 **Joining**
 
-- `POST /v1/apps/{app}/joins` takes an optional `key`, a new secret of 32 to 128 characters that the client makes up. The same key gets another ticket for the same seat until the client's first frame after its welcome, also while the host is away or after a restart with a disk store. After that it stands for somebody new.
+- `POST /v1/apps/{app}/joins` takes an optional `key`, a new secret of 32 to 128 characters that the client makes up. The same key gets another ticket for the same seat until the client's first frame after its welcome, also while the host is away or after a restart with a disk store. After that it stands for somebody new. If the host kicks the member before that frame, the key gives KICKED, so that no client undoes it by trying again. A relay remembers the last 32 of these per room, in memory.
 - The key is also the first secret for `resume`. A client that has been given a `sessionId` uses that first. It posts the code again only after EXPIRED or INVALID_CREDENTIAL, which mean that it is not in the room.
 - A relay that knows about keys answers with `keyed: true`. One from before M5 ignores the key. After such an answer the client must not repeat a join whose socket failed, unless the ticket was refused with INVALID_CREDENTIAL, because the host may see it already.
 - A seat is given up when its ticket runs out unused, with a key as without.
-- The SDK's `join` repeats retryable refusals and lost answers with the delays above, for at most 20 s in total. Then it rejects with the last reason, which keeps its retry hint. Calling `join` again on the same client asks for the same seat.
+- The SDK's `join` repeats retryable refusals and lost answers with the delays above, for at most 20 s in total. Then it rejects with the last reason, which keeps its retry hint. Calling `join` again on the same client after a failure asks for the same seat.
 
 ## 5. Time and fairness
 

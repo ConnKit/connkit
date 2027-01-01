@@ -67,6 +67,8 @@ const MARKS = 16;
 const CLAIMS = 8;
 /** Secrets of earlier hosts to remember, two for each. */
 const RETIRED = 32;
+/** Keys of kicked members to remember. */
+const KICKED = 32;
 /** Until the next attempt to store something that has already happened. */
 const RETRY_MS = 1_000;
 /** Shortest secret that a client may choose for itself: a claimant, the creator of a room, or someone who joins. */
@@ -113,6 +115,8 @@ type Seat = {
   /** For the welcome that is about to be sent. */
   next?: { resume: string; extra: Partial<Welcome> } | undefined;
   ticket?: string | undefined;
+  /** The digest of the secret with which the member joined, if it brought one. */
+  key?: string;
   cancelGrace?: (() => void) | undefined;
 };
 type Session = {
@@ -124,6 +128,8 @@ type Session = {
   recovery: string | null; retired: readonly string[];
   transfer?: { proof: string; cancel: () => void } | undefined;
   claims: string[];
+  /** Digests with which members joined who were kicked before they were known to have heard that they are in. Only in memory. */
+  kicked: readonly string[];
   /** When the room ends unless a host is ready before, on this relay's clock. Null while it is active. */
   deadline: number | null;
   /** What the store does not know yet because it failed: another deadline than this one, and members who are gone. */
@@ -268,7 +274,7 @@ export class Relay {
   #track(app: string, code: string, state: RoomState): Session {
     const session: Session = {
       app, code, state, seats: new Map(), secrets: new Map(), marks: new Set(), egress: new Bucket(this.#clock, this.#limits.egressRate),
-      collections: undefined!, recovery: null, retired: [], claims: [], deadline: null, stored: null, owed: new Set(), cancelRetry: () => {}, cancelWait: () => {}, outage: false,
+      collections: undefined!, recovery: null, retired: [], claims: [], kicked: [], deadline: null, stored: null, owed: new Set(), cancelRetry: () => {}, cancelWait: () => {}, outage: false,
     };
     session.collections = this.#collections(session, []);
     // Only a restored room can find its code in use. Its members come back by session, and newcomers reach the other room.
@@ -357,11 +363,12 @@ export class Relay {
     const credential = secret === undefined ? undefined : this.#ids.digest(secret);
     const known = credential === undefined ? undefined : session.secrets.get(credential);
     if (known === HOST) return { ok: false, code: "INVALID_CREDENTIAL" };
+    if (credential !== undefined && session.kicked.includes(credential)) return { ok: false, code: "KICKED" };
     if (known !== undefined) return this.#grant(session, known, credential);
     const { reserved, error } = this.#apply(session, { type: "reserve" });
     if (reserved === undefined) return { ok: false, code: error ?? "INTERNAL" };
     if (credential !== undefined) {
-      this.#seat(session, reserved);
+      this.#seat(session, reserved).key = credential;
       this.#keepSecrets(session, reserved, [credential]);
     }
     return this.#grant(session, reserved, credential);
@@ -381,7 +388,7 @@ export class Relay {
     const credential = this.#ids.digest(secret);
     const member = session.secrets.get(credential);
     if (member !== undefined) return this.#grant(session, member, credential);
-    return { ok: false, code: session.retired.includes(credential) ? "STALE_HOST" : "INVALID_CREDENTIAL" };
+    return { ok: false, code: session.retired.includes(credential) ? "STALE_HOST" : session.kicked.includes(credential) ? "KICKED" : "INVALID_CREDENTIAL" };
   }
 
   /**
@@ -965,6 +972,8 @@ export class Relay {
     if (!seat) return;
     seat.cancelGrace?.();
     if (seat.ticket !== undefined) this.#redeem(seat.ticket);
+    // Or its client, which may only know that its connection failed, would take the key for unused and join again.
+    if (code === "KICKED" && seat.key !== undefined && seat.secrets.includes(seat.key)) session.kicked = [...session.kicked, seat.key].slice(-KICKED);
     this.#keepSecrets(session, member, []);
     this.#unbind(session, member);
     session.seats.delete(member);

@@ -220,3 +220,78 @@ test("joining again after giving up takes the seat that the first attempt may ha
   // Another one after that is somebody else, as always.
   assert.equal((await network.until(client.join(room.code))).id, "p2");
 });
+
+/** A phone whose host sees it while its own welcome is lost. Every later request gets `body` with `status`. */
+async function unheard(body: Body, status = 503) {
+  const network = new Network();
+  const { room, joins } = await host(network);
+  const phone = network.device({ up: 10, down: 60 });
+  const client = phone.client();
+  const entering = outcome(network, client.join(room.code));
+  while (joins.length === 0) await network.run(1);
+  phone.sever();
+  network.front = () => ({ status, body: body as object });
+  return { network, room, joins, client, entering };
+}
+
+test("a login page in the middle of a join neither ends it nor makes a second player", async () => {
+  const { network, joins, client, entering } = await unheard("<html>Accept our terms</html>", 200);
+  await network.run(3_000);
+  network.front = versions["this relay"];
+  assert.deepEqual([(await network.until(entering)).error, joins], [undefined, ["p1"]]);
+  assert.equal((await network.until(client.join("ZZZZZZ").catch(({ code }) => code))), "NOT_FOUND");
+});
+
+test("a final refusal that turns out to be wrong does not make a second player either", async () => {
+  const { network, room, joins, client, entering } = await unheard({ code: "NEW_CODE", retryable: false });
+  assert.equal((await network.until(entering)).error!.retryable, false);
+  network.front = versions["this relay"];
+  assert.deepEqual([(await network.until(client.join(room.code))).id, joins], ["p1", ["p1"]]);
+});
+
+test("a kick is not undone by a join that is still being repeated", async () => {
+  const network = new Network();
+  const { room, joins } = await host(network);
+  room.onJoin((player) => void player.kick());
+  const phone = network.device({ up: 10, down: 60 });
+  const entering = outcome(network, phone.client().join(room.code));
+  while (joins.length === 0) await network.run(1);
+  phone.sever();
+  assert.equal((await network.until(entering)).error!.code, "KICKED");
+  await network.run(5_000);
+  assert.deepEqual([joins, room.players.size], [["p1"], 0]);
+});
+
+for (const body of [{ code: "ROOM_MOVING", retryable: true }, { code: "EXPIRED", retryable: true }, "<html>502</html>"]) {
+  test(`a takeover that won without hearing of it is not lost to ${JSON.stringify(body)}`, async () => {
+    for (const again of ["adopt", "resumeHost"] as const) {
+      const network = new Network();
+      const { room } = await host(network);
+      const credential = await network.until(room.transfer());
+      const spare = network.device({ up: 10, down: 60 });
+      const client = spare.client();
+      const adopting = outcome(network, client.adopt(room.code, credential));
+      while (network.relay.metrics.adoptions === 0) await network.run(1);
+      spare.sever();
+      network.front = () => ({ status: 503, body: body as object });
+      assert.equal((await network.until(adopting)).error!.retryable, true);
+      network.front = versions["this relay"];
+      const next = await network.until<HostRoom | undefined>(again === "adopt" ? client.adopt(room.code, credential) : client.resumeHost());
+      assert.equal(next!.connected, true, again);
+    }
+  });
+}
+
+test("a reloaded page does not come back to the same final refusal for ever, whatever its code", async () => {
+  for (const code of ["KICKED", "NOT_FOUND", "FORBIDDEN"]) {
+    const network = new Network();
+    const { room } = await host(network);
+    const phone = network.device(LAN);
+    await network.until(phone.client().join(room.code));
+    await network.run(100);
+    phone.reload();
+    network.front = refuse("resume", { code, retryable: false });
+    assert.equal((await network.until(outcome(network, phone.client().resume()))).error!.code, code);
+    assert.equal(await network.until(phone.client().resume()), undefined);
+  }
+});
