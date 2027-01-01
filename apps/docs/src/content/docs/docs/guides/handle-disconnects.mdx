@@ -227,7 +227,7 @@ async function enter(open: () => Promise<Helped | undefined>, busy: string): Pro
 }
 form.onsubmit = (event) => {
   event.preventDefault();
-  void enter(() => app.join(code.value), "Joining…"); // Up to 20 seconds if the host or relay is away.
+  void enter(() => app.join(code.value), "Joining…"); // Up to 30 seconds if the host or relay is away.
 };
 void enter(() => app.resume(link), "Connecting…");
 
@@ -311,7 +311,7 @@ function savePending(session: string, pending: Map<string, string>): void {
 
 - `show` reads `participant.state` directly. `onState` is not called for the state that a participant gets on joining, so an app that only listens starts out empty.
 - Pass the code from the page's link to `resume`. If the link leads to another room than the one this tab was in, `resume` returns `undefined` and the person can join the new one.
-- `join` already tries for up to 20 seconds while the relay is away or busy or the host is away. Do not put a loop around it. A wrong code or a full room fails at once.
+- `join` already tries for up to 30 seconds while the relay is away or busy or the host is away. Do not put a loop around it. A wrong code or a full room fails at once.
 
 ## Without a browser
 

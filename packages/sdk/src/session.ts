@@ -16,8 +16,8 @@ export const TIMEOUT_MS = 10_000;
 export const RETRY_TIMEOUT_MS = { first: 2_500, rest: 5_000 };
 const RETRY_MS = { first: 250, most: 8_000 };
 /** How long to wait after a number of failures in a row, so that many clients do not come back at once. */
-export function retryDelay(platform: Platform, failures: number): number {
-  const most = Math.min(RETRY_MS.first * 2 ** failures, RETRY_MS.most);
+export function retryDelay(platform: Platform, failures: number, cap = RETRY_MS.most): number {
+  const most = Math.min(RETRY_MS.first * 2 ** failures, cap);
   return most / 2 + (platform.random() * most) / 2;
 }
 /** How long to go on trying to deliver a goodbye, and to wait for the answer to each. */

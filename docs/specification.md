@@ -299,7 +299,7 @@ These settle questions raised by [ADR 0001](decisions/0001-transport.md#resolve-
 - BUSY as the answer to creating or joining means that the relay has no socket to promise. That passes within seconds, as unused tickets run out, so a join is repeated. It is a code of its own because both cases are retryable and only one is worth waiting for.
 - A relay from before M5 answers FULL in both cases, without a flag. A join then fails at once, as it did before. Clients from before M5 do not know BUSY and report that the relay cannot be reached, which is retryable too.
 - A socket closed with the reason FULL is always about a busy relay, and a join is repeated as after any failed socket.
-- The SDK's `join` repeats other retryable refusals, such as HOST_AWAY, and lost answers with the delays above, for at most 20 s in total. Then it rejects with the last reason, which keeps its retry hint. Calling `join` again on the same client after a failure asks for the same seat.
+- The SDK's `join` repeats other retryable refusals, such as HOST_AWAY, and lost answers with jittered exponential backoff capped at 3 s, for at most 30 s in total. Each wait is chosen between half the current backoff and its full value, shortened if necessary to leave 2.5 s for the last attempt. Then it rejects with the last reason, which keeps its retry hint. Calling `join` again on the same client after a failure asks for the same seat.
 
 ## 5. Time and fairness
 

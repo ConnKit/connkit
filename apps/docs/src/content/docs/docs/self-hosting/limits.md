@@ -15,7 +15,7 @@ The numbers are starting points. They have not been load tested. Before a large 
 | --- | --- | --- |
 | Rooms on one relay | 64 | `app.host()` rejects with `FULL` |
 | Participants in one room | 100, or what the host asks for with `maxPlayers`, up to 250 | `app.join()` rejects with `FULL`. A higher `maxPlayers` rejects with `MALFORMED`. |
-| WebSockets, including promised ones | 512 | `app.host()` rejects with `BUSY`. `app.join()` tries for 20 s, then does too. Devices that come back are still let in as long as sockets are free. |
+| WebSockets, including promised ones | 512 | `app.host()` rejects with `BUSY`. `app.join()` tries for 30 s, then does too. Devices that come back are still let in as long as sockets are free. |
 | WebSockets that have not identified themselves | 128 | The connection is closed, and the SDK tries again |
 | TCP connections of any kind | 1,024 | Closed at once |
 | Time for a new connection to identify itself | 5 s | Closed |

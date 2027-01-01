@@ -107,7 +107,7 @@ Use a managed service test environment that supports room takeover. The [M5 stag
 | --- | --- | --- | --- | --- |
 | [ ] | [ ] | N1 | Kill the process that serves the room during a round, while another one runs | Same player in the same room by itself, without entering a code. Note how long it took. |
 | [ ] | [ ] | N2 | As N1, with the phone locked, and unlock it a minute later | As N1 |
-| [ ] | [ ] | N3 | As N1, with the player page open on a phone that has not joined. Enter the code right after the kill. | In the room within 20 s, once on the host page |
+| [ ] | [ ] | N3 | As N1, with the player page open on a phone that has not joined. Enter the code right after the kill. | In the room within 30 s, once on the host page |
 
 ## Browsers and venue
 

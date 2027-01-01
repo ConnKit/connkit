@@ -38,7 +38,7 @@ export type Client<A extends AppEvents> = {
   /** Creates a room and resolves once players can join it. */
   host(options?: HostOptions): Promise<HostRoom<A>>;
   /**
-   * Enters a room as a new participant. Keeps trying for up to 20 s while the relay cannot be reached or says that a
+   * Enters a room as a new participant. Keeps trying for up to 30 s while the relay cannot be reached or says that a
    * later attempt can work, for instance because it restarts or the host is away. Then rejects with the last reason.
    * Rejects at once if waiting does not help, as with a wrong code or, with FULL, a full room. Never takes two seats.
    */
@@ -64,7 +64,8 @@ export type Client<A extends AppEvents> = {
 
 const REOPEN_ATTEMPTS = 3;
 /** For `join` as a whole. Long enough for a relay to restart, or for another one to take over its rooms. */
-const JOIN_MS = 20_000;
+const JOIN_MS = 30_000;
+const JOIN_RETRY_CAP_MS = 3_000;
 /** The last attempt gets at least this much of it. */
 const LAST_ATTEMPT_MS = 2_500;
 
@@ -188,7 +189,7 @@ export function createClientOn<A extends AppEvents>(platform: Platform, options:
           unsettled.set(code, seat);
           throw error;
         }
-        await pause(Math.min(retryDelay(platform, failures), left));
+        await pause(Math.min(retryDelay(platform, failures, JOIN_RETRY_CAP_MS), left));
       }
     }
   }

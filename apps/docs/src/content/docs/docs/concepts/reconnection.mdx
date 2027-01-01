@@ -60,7 +60,7 @@ It stops only when the relay says that there is nothing to return to. Then `onCl
 | Room without a host that is ready | 15 minutes | The room ends with `EXPIRED` |
 | Host that is connected and has not called `ready()` | 2 minutes | Another device may take over |
 | Code from `transfer()` | 5 minutes | It no longer works |
-| `join()` that cannot get in yet | 20 seconds | It rejects with the last reason |
+| `join()` that cannot get in yet | 30 seconds, with waits of up to 3 seconds between attempts | It rejects with the last reason |
 | `close()` and `leave()` without a confirmation | 60 seconds | The SDK gives up. The limits above apply. |
 
 The 90 seconds do not run out while the host is away, since the whole venue may be offline. When a host is ready again after an outage, every participant who is still missing gets the full 90 seconds.

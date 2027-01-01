@@ -195,7 +195,7 @@ join(code: string): Promise<Participant<A>>
 
 Enters a room as a new participant. Spaces around the code and its case do not matter.
 
-It can take a while, so show that it is busy. For up to 20 s the SDK tries again while the relay cannot be reached or says that a later attempt can work, for example because it restarts or the host is away. Then it rejects with the last reason.
+It can take a while, so show that it is busy. For up to 30 s the SDK tries again while the relay cannot be reached or says that a later attempt can work, for example because it restarts or the host is away. Then it rejects with the last reason.
 
 It never takes two seats for one call. If a call fails and you call it again with the same code on the same client, it asks for the same seat. Two calls at the same time are two participants.
 
@@ -204,7 +204,7 @@ It never takes two seats for one call. If a call fails and you call it again wit
 | At once | `NOT_FOUND` | No room has this code, or it cannot be a code |
 | | `FULL` | Every seat is taken. Retryable, since a seat may become free, but waiting for that is up to the person. |
 | | `KICKED` | The host removed this seat before the participant knew that it was in |
-| After up to 20 s | `HOST_AWAY` | The host is reconnecting, restoring or handing over |
+| After up to 30 s | `HOST_AWAY` | The host is reconnecting, restoring or handing over |
 | | `UNREACHABLE`, `BUSY`, `NOT_SAVED`, `INTERNAL` | The relay did not get better in time |
 
 ```ts title="join.ts"

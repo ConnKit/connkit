@@ -35,7 +35,7 @@ Send a `ping` every 2 seconds or so. If nothing at all arrives for 4 seconds, tr
 
 After a lost connection, resume. Wait about 250 milliseconds before the first attempt, double that after each failure up to 8 seconds, and take a random part off. Without the random part, every device in the room would come back in the same moment after a restart of the relay.
 
-Keep trying after a connection was lost for as long as the person wants to be in the room. When joining for the first time, stop after about 20 seconds and say why. Report `FULL` at once.
+Keep trying after a connection was lost for as long as the person wants to be in the room. When joining for the first time, cap the wait between attempts at 3 seconds and stop after about 30 seconds with the last reason. Report `FULL` at once.
 
 ### 7. Know what is final
 
@@ -217,7 +217,7 @@ export async function join({ endpoint, appId, code, onMessage, onState = () => {
   }
 
   async function run(ready) {
-    const giveUp = performance.now() + 20_000;
+    const giveUp = performance.now() + 30_000;
     for (let failures = 0; ; failures++) {
       if (performance.now() > leaveBy) return "UNCONFIRMED"; // The relay ends the seat by itself after a while.
       try {
@@ -231,7 +231,7 @@ export async function join({ endpoint, appId, code, onMessage, onState = () => {
         if (!welcomed && (error.final || error.code === "FULL" || performance.now() > giveUp)) throw error;
         if (error.final) return leaving ? "LEFT" : error.code;
       }
-      const most = Math.min(250 * 2 ** failures, 8_000);
+      const most = Math.min(250 * 2 ** failures, welcomed ? 8_000 : 3_000);
       await wait(most / 2 + Math.random() * (most / 2));
     }
   }

@@ -61,7 +61,7 @@ Rotation limits the damage of a secret that leaks: it is of use only until the d
 
 If the answer to "create a room" or "join" gets lost, the device cannot know whether it worked. Asking again could give two rooms, or two seats for one person. So the SDK makes up a secret for each request and sends it along. The same secret gets the same room or the same seat again.
 
-This is why `app.join()` can keep trying for 20 seconds without ever taking two seats. If it fails and you call it again on the same client, it asks for the same seat.
+This is why `app.join()` can keep trying for 30 seconds without ever taking two seats. If it fails and you call it again on the same client, it asks for the same seat.
 
 ## Codes for another host
 
