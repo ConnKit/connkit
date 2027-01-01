@@ -210,6 +210,35 @@ test("a host that stays away ends the room", () => {
   assert.equal(clock.pending, 0);
 });
 
+test("whoever comes back to a room that its host ended is told so, and nobody learns more about a running one", () => {
+  const { relay, room, resume } = setup();
+  const r = room(3);
+  const [stays, kicked, left] = r.players as [typeof r.host, typeof r.host, typeof r.host];
+  r.host.say({ op: "kick", requestId: "k", member: "p2" });
+  left.say({ op: "leave", requestId: "l" });
+  assert.deepEqual([resume(r.sessionId, kicked), resume(r.sessionId, left), resume(r.sessionId, { secret: "guess" })], Array(3).fill("INVALID_CREDENTIAL"));
+  r.host.say({ op: "close", requestId: "c" });
+  // It keeps nothing about members, so it says the same to everyone who knows the session ID.
+  for (const peer of [stays, r.host, kicked, left, { secret: "guess" }]) assert.equal(resume(r.sessionId, peer), "CLOSED");
+  assert.equal(resume("unknown", stays), "EXPIRED");
+  assert.deepEqual(relay.join("quiz", r.code), { ok: false, code: "NOT_FOUND" });
+});
+
+test("only an end by the host is remembered, for the latest 256 rooms, and not by the next process", () => {
+  const { world, relay, room, resume } = setup();
+  const byServer = room(1);
+  relay.end(byServer.sessionId, "CLOSED");
+  assert.equal(resume(byServer.sessionId, byServer.players[0]!), "EXPIRED");
+  const ended = Array.from({ length: 257 }, () => {
+    const r = room(1);
+    r.host.say({ op: "close", requestId: "c" });
+    return r;
+  });
+  assert.deepEqual([0, 1, 256].map((i) => resume(ended[i]!.sessionId, ended[i]!.players[0]!)), ["EXPIRED", "CLOSED", "CLOSED"]);
+  const next = setup({ world });
+  assert.equal(next.resume(ended[256]!.sessionId, ended[256]!.players[0]!), "EXPIRED");
+});
+
 test("a member resuming during suspension learns that the host is away", () => {
   const { room, resume } = setup();
   const r = room(1);

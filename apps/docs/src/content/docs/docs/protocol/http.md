@@ -130,7 +130,9 @@ The seat is reserved as long as the ticket is valid. The host hears of the parti
 
 With a `key`, repeating the request is safe: it gets another ticket for the same seat. The key is also the seat's first credential for [`resume`](#resume). Both end with the client's first frame after its `welcome`, and from then on the same key would mean a new participant. Without a `key`, every request takes another seat.
 
-Once you have a `sessionId`, repeat with `resume` and the key instead of the code, because a code can pass to another room. If that gives `EXPIRED` or `INVALID_CREDENTIAL`, you never got in, so join again.
+Once you have a `sessionId`, repeat with `resume` and the key instead of the code, because a code can pass to another room. If that gives `EXPIRED` or `INVALID_CREDENTIAL`, you never got in, so join again. `CLOSED` means that the host has ended the room. Report that, or try the code once more if another room may have it by now.
+
+If a join gives `NOT_FOUND` after an earlier attempt got a ticket or `HOST_AWAY`, the code was right and the room has ended. Tell the person that, so that they do not look for a typing error. Other refusals prove nothing about the code.
 
 If the answer does not have `keyed: true`, the relay ignored the key. Then do not repeat a join after the socket was opened, or the host may see two participants.
 
@@ -168,7 +170,10 @@ It works for hosts and participants, in every state of the room, and also while 
 | 401 | `INVALID_CREDENTIAL` | No | The secret is wrong or outdated, or the seat was given up |
 | 403 | `KICKED` | No | The host removed the seat of this join `key` |
 | 409 | `STALE_HOST` | No | This was the host, and another device has taken over |
-| 410 | `EXPIRED` | No | The room has ended, or never existed here |
+| 410 | `CLOSED` | No | The host has ended the room. The relay remembers the last 256 such rooms until it stops. |
+| 410 | `EXPIRED` | No | The room has ended in another way or longer ago, or never existed here |
+
+For a room that is over, the answer does not depend on the credential, as the relay has forgotten who was in it.
 
 ## Take over a room
 

@@ -40,7 +40,8 @@ export type Client<A extends AppEvents> = {
   /**
    * Enters a room as a new participant. Keeps trying for up to 30 s while the relay cannot be reached or says that a
    * later attempt can work, for instance because it restarts or the host is away. Then rejects with the last reason.
-   * Rejects at once if waiting does not help, as with a wrong code or, with FULL, a full room. Never takes two seats.
+   * Rejects at once if waiting does not help, as with a wrong code or, with FULL, a full room. Rejects with CLOSED if the
+   * room was there and has ended meanwhile. Never takes two seats.
    */
   join(code: string): Promise<Participant<A>>;
   /**
@@ -69,8 +70,8 @@ const JOIN_RETRY_CAP_MS = 3_000;
 /** The last attempt gets at least this much of it. */
 const LAST_ATTEMPT_MS = 2_500;
 
-/** A seat that we asked for. `keyed`: the relay knows it by `key`, so that asking again is safe even if we got in. */
-type Seat = { readonly key: string; session?: string; keyed?: boolean };
+/** A seat that we asked for. `keyed`: the relay knows it by `key`, so that asking again is safe even if we got in. `found`: a room had the code. */
+type Seat = { readonly key: string; session?: string; keyed?: boolean; found?: boolean };
 type Remembered = { session: string; resume: string; code: string; joinOrigin?: string };
 /** There is nothing to return to with this secret. */
 const isOver = (error: unknown): boolean => {
@@ -174,7 +175,11 @@ export function createClientOn<A extends AppEvents>(platform: Platform, options:
         dialling = true;
         return new Participant<A>(await open(ticket, "participant", { session: seat.session!, code }, timeoutMs()), validate);
       } catch (cause) {
-        const error = cause as ConnKitError;
+        let error = cause as ConnKitError;
+        // A ticket proves it too. Nothing else does: even FULL can be about sockets, from a relay before M5.
+        if (error.code === "HOST_AWAY") seat.found = true;
+        // The code was right, so the room must have ended since. The person should not look for a typing error.
+        if (seat.found && error.code === "NOT_FOUND" && isFinal(error)) error = new ConnKitError("CLOSED", messages, { cause });
         // A restart or a delay makes a ticket useless, which says nothing about the seat.
         const stale = dialling && error.code === "INVALID_CREDENTIAL";
         // Once we may be in, something that is not a relay, such as a login page, is only in the way.
@@ -205,6 +210,7 @@ export function createClientOn<A extends AppEvents>(platform: Platform, options:
     const answer = await post(joinsPath(appId), { code, key: seat.key }, timeoutMs());
     if (!isAllocation(answer)) throw new ConnKitError("INVALID_DATA", messages);
     seat.session = answer.sessionId;
+    seat.found = true;
     seat.keyed = (answer as JoinedRoom).keyed === true;
     return ticketFrom(answer);
   }

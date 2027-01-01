@@ -27,7 +27,7 @@ Do each on iOS and on Android. "Same player" means that the host's player count 
 | --- | --- | --- | --- | --- |
 | [ ] | [ ] | R1 | Lock the phone for 10 s, then unlock it | Same player, ready for the next round within a few seconds |
 | [ ] | [ ] | R2 | Lock it for 60 s | As R1. The host shows the player as away in between. |
-| [ ] | [ ] | R3 | Lock it for 3 min | The seat is given up after 90 s. The phone says that the room has expired. After a reload it can join as a new player. |
+| [ ] | [ ] | R3 | Lock it for 3 min | The seat is given up after 90 s. The phone says "This connection is no longer valid. Join again." and shows the form, with which it can join as a new player without a reload. If the browser discarded the page meanwhile, the form is there without that message. |
 | [ ] | [ ] | R4 | Switch to another app for 30 s and come back | As R1 |
 | [ ] | [ ] | R5 | Open several heavy tabs until the browser discards the game's tab, then return to it within 90 s | The page reloads as the same player |
 | [ ] | [ ] | R6 | Turn Wi-Fi off for 15 s and on again | "Reconnecting…", then the same player. Note the time it took. |
@@ -63,7 +63,7 @@ Use a second laptop, or a tablet, on the same network. Run `pnpm cards --lan --d
 | [ ] | H7 | Lock one phone while hosts change, unlock it a minute later | It shows its own hand |
 | [ ] | H8 | Read a recovery code from one screen and type it on a tablet or phone keyboard | Accepted at the first attempt, whatever the keyboard does with case and spaces |
 | [ ] | H9 | As H5, with the player page open on a phone that has not joined. Stop the relay, enter the code there and start the relay again within 10 s. | The phone waits, then is in the room as one new player, without entering the code again |
-| [ ] | H10 | With phones that show the game, not "Connecting…", stop the relay, end the room on the host page and start the relay again within 20 s. Keep the page open. | Within a minute, not after 15 min, phones say that the room has ended or has expired. A phone that was still connecting says that nothing was found with the code. |
+| [ ] | H10 | With phones that show the game, not "Connecting…", stop the relay, end the room on the host page and start the relay again within 20 s. Keep the page open. | Within a minute, not after 15 min, phones say "This room has ended." A phone that was still connecting says the same, or "Nothing was found with that code or ID." if the relay had not answered it before it stopped. |
 
 ## Votes and suggestions (M3)
 

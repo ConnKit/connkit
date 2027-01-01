@@ -55,8 +55,8 @@ Codes that end the matter for a room:
 
 | Code | What to show |
 | --- | --- |
-| `CLOSED` | The host has ended the room. |
-| `EXPIRED` | The room is over, because the host was away for too long or the relay was restarted. |
+| `CLOSED` | The room has ended. From `join()` it means that the code was right, unlike `NOT_FOUND`. |
+| `EXPIRED` | The room is over, because the host was away for too long or the relay was restarted. Also if the host ended it and the relay does not remember that any more. |
 | `KICKED` | The host has removed you. Do not join again by yourself. |
 | `REPLACED` | The room is open somewhere else, such as in another tab. |
 | `STALE_HOST` | Another device is the host now. Do not open a new room by yourself. |

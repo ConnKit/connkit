@@ -10,10 +10,15 @@ type Body = { code?: string; retryable?: unknown } | string;
 /** Answers one kind of request with this instead of asking the relay. */
 const refuse = (operation: string, body: Body): Front => (target, text, relay) =>
   target.operation === operation ? { status: 503, body: body as object } : relay(text);
+/** A relay that does not remember which rooms were ended by their hosts. */
+const forgetful: Front = (target, text, relay) => {
+  const answer = relay(text);
+  return target.operation === "resume" && (answer.body as { code?: string }).code === "CLOSED" ? { status: 410, body: { code: "EXPIRED", retryable: false } } : answer;
+};
 /** A relay from before M5. It neither says whether to retry nor knows keys for joining, and has one code for a full room and no socket. */
 const older: Front = (target, text, relay) => {
   const { key, ...request } = JSON.parse(text);
-  const { status, body } = relay(JSON.stringify(target.operation === "joins" ? request : { ...request, key }));
+  const { status, body } = forgetful(target, JSON.stringify(target.operation === "joins" ? request : { ...request, key }), relay);
   const { retryable: _, ...rest } = body as { retryable?: boolean; code?: string };
   return { status, body: rest.code === "BUSY" ? { code: "FULL" } : rest };
 };
@@ -38,6 +43,8 @@ const resuming: [what: string, body: Body, ends: [code: string, retryable: boole
   ["an unknown code without a flag", { code: "NEW_CODE" }, undefined],
   ["a final code without a flag", { code: "EXPIRED" }, ["EXPIRED", false]],
   ["a final code", { code: "EXPIRED", retryable: false }, ["EXPIRED", false]],
+  ["a room that its host ended", { code: "CLOSED", retryable: false }, ["CLOSED", false]],
+  ["a room that its host ended, without a flag", { code: "CLOSED" }, ["CLOSED", false]],
   ["a usually final code that is temporary here", { code: "EXPIRED", retryable: true }, undefined],
   ["a temporary code without a flag", { code: "RATE_LIMITED" }, undefined],
   ["a usually temporary code that is final here", { code: "FULL", retryable: false }, ["FULL", false]],
@@ -350,4 +357,87 @@ test("a reloaded page does not come back to the same final refusal for ever, wha
     assert.equal((await network.until(outcome(network, phone.client().resume()))).error!.code, code);
     assert.equal(await network.until(phone.client().resume()), undefined);
   }
+});
+
+for (const [name, front] of Object.entries({ ...versions, "a relay that does not remember ended rooms": forgetful })) {
+  test(`a room that its host ended meanwhile is over for whoever comes back to ${name}`, async () => {
+    const network = new Network();
+    network.front = front;
+    const laptop = network.device(LAN);
+    const first = await network.until(laptop.client().host());
+    const credential = await network.until(first.transfer());
+    const [open, reloaded] = [network.device(LAN), network.device(LAN)];
+    const room = await network.until(network.device(LAN).client().adopt(first.code, credential));
+    await network.until(room.ready({ restart: true }));
+    const player = await network.until(open.client().join(room.code));
+    await network.until(reloaded.client().join(room.code));
+    await network.run(100);
+    const ends: unknown[] = [];
+    player.onClose(({ code, retryable }) => void ends.push([code, retryable]));
+    for (const phone of [open, reloaded]) phone.cut();
+    reloaded.reload();
+    room.close();
+    await network.run(60_000);
+    for (const phone of [open, reloaded]) phone.restore();
+    await network.run(15_000);
+    assert.deepEqual(ends, [[front === versions["this relay"] ? "CLOSED" : "EXPIRED", false]]);
+    const asked = open.sent.length;
+    await network.run(60_000);
+    assert.equal(open.sent.length, asked);
+    assert.equal(await network.until(reloaded.client().resume()), undefined);
+    laptop.reload();
+    assert.equal(await network.until(laptop.client().resumeHost()), undefined);
+  });
+}
+
+test("a join that found its room hears that it has ended, and so does a later one on the same client", async () => {
+  for (const front of Object.values(versions)) {
+    const network = new Network();
+    network.front = front;
+    const laptop = network.device(LAN);
+    const room = await network.until(laptop.client().host());
+    const client = network.device(LAN).client({ messages: { CLOSED: "Vorbei" } });
+    laptop.sever();
+    laptop.cut();
+    await network.run(100);
+    assert.equal((await network.until(outcome(network, client.join(room.code)))).error!.code, "HOST_AWAY");
+    const entering = outcome(network, network.device(LAN).client().join(room.code));
+    await network.run(1_000);
+    room.close();
+    laptop.restore();
+    const { error, ms } = await network.until(entering);
+    assert.deepEqual([error!.code, error!.retryable, ms < 15_000], ["CLOSED", false, true]);
+    for (let i = 0; i < 2; i++) {
+      const again = (await network.until(outcome(network, client.join(room.code)))).error!;
+      assert.deepEqual([again.code, again.retryable, again.message], ["CLOSED", false, "Vorbei"]);
+    }
+    // Nothing showed this one that the code was ever right.
+    assert.equal((await network.until(outcome(network, network.device(LAN).client().join(room.code)))).error!.code, "NOT_FOUND");
+  }
+});
+
+for (const code of ["INTERNAL", "UNREACHABLE", "BUSY", "RATE_LIMITED", "FULL"]) {
+  test(`${code} does not show that there was a room, so the code may still be wrong`, async () => {
+    const network = new Network();
+    const client = network.device(LAN).client();
+    network.front = refuse("joins", code === "UNREACHABLE" ? "<html>502</html>" : { code, retryable: true });
+    const entering = outcome(network, client.join("ZZZZZZ"));
+    await network.run(2_000);
+    network.front = versions["this relay"];
+    const first = (await network.until(entering)).error!.code;
+    assert.equal(first, code === "FULL" ? "FULL" : "NOT_FOUND"); // A full room is reported at once.
+    assert.equal((await network.until(outcome(network, client.join("ZZZZZZ")))).error!.code, "NOT_FOUND");
+  });
+}
+
+test("a room that is not found for now is waited for, even if it was found before", async () => {
+  const network = new Network();
+  const { room, joins } = await host(network);
+  const entering = outcome(network, network.device(LAN).client().join(room.code));
+  network.front = refuse("joins", { code: "HOST_AWAY", retryable: true });
+  await network.run(2_000);
+  network.front = refuse("joins", { code: "NOT_FOUND", retryable: true });
+  await network.run(5_000);
+  network.front = versions["this relay"];
+  assert.deepEqual([(await network.until(entering)).error, joins], [undefined, ["p1"]]);
 });

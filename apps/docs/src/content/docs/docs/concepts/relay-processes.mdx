@@ -78,7 +78,7 @@ The usual way to achieve that is a **lease**. A process owns a room only for som
 
 A relay that starts does the same with all rooms in its store.
 
-Whoever calls it has to make sure that the former owner has stopped, and that no client asks for the room in the meantime. A relay that does not have a room answers a resume with `EXPIRED`, which clients take as final. During a move such requests have to be held back, or refused as [retryable](/docs/concepts/refusals/#retryable-decides).
+Whoever calls it has to make sure that the former owner has stopped, and that no client asks for the room in the meantime. A relay that does not have a room answers a resume with `EXPIRED`, which clients take as final. Only the process on which a host ended its room answers with `CLOSED` instead, and only until it stops. During a move such requests have to be held back, or refused as [retryable](/docs/concepts/refusals/#retryable-decides).
 
 ## What a move or restart means for a room
 

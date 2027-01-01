@@ -23,6 +23,7 @@ This guide builds a help desk for a workshop. Participants ask for help, and the
 | They stay away for 90 seconds | `onClose` with `INVALID_CREDENTIAL`, or `resume` returns `undefined` | `onLeave` |
 | The host loses the network | `onHostChange(false)`, then `true` | `onConnection("reconnecting")`, then `"online"` |
 | The host page is reloaded | The same | `resumeHost` returns the room, which waits for `ready` |
+| The host ends the room | `onClose` with `CLOSED`, also after an absence, or `resume` returns `undefined` | The room is gone |
 | No host is ready for 15 minutes | `onClose` with `EXPIRED` | The room is gone |
 | The relay restarts with `--data` | `onConnection` as for a lost network | The same |
 

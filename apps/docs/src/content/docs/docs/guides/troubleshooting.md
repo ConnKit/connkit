@@ -61,7 +61,7 @@ Code `NOT_FOUND` from `join` or `adopt`.
 | Cause | Fix |
 | --- | --- |
 | The code is mistyped | Generated codes never contain `0`, `1`, `I`, `L`, `O`, `U` or `V`. Case does not matter. Use the link or a QR code. |
-| The room has ended, for example because the host called `close` or no host was there for 15 minutes | Open a new one |
+| The room has ended, for example because the host called `close` or no host was there for 15 minutes. If `join` had found the room before, it says `CLOSED`. | Open a new one |
 | The relay was restarted without `--data` | All rooms are gone. Open a new one, and use [`--data`](/docs/self-hosting/restarts/) next time. |
 | The two apps use different `appId` values | Create the client in one file that both import |
 | The two apps use different relays | Compare the addresses |
@@ -217,6 +217,7 @@ Errors have a `code`, a `message` for people and `retryable`. The most common on
 | `FULL`, `BUSY` | [Which of the two](#the-room-is-full-or-the-relay-is-busy) |
 | `TOO_LARGE` | 16 KiB per message, 32 KiB for the public state, 256 KiB for a checkpoint. Send an address instead of a picture. |
 | `INVALID_DATA` | A validator threw, or the data is not JSON |
+| `CLOSED` | The host ended the room, or the relay was stopped without `--data` |
 | `EXPIRED` | No host was there for 15 minutes, a relay lost its rooms, or the results of a poll were deleted |
 | `CODE_TAKEN` | Another room uses the code you asked for |
 | `VERSION_UNSUPPORTED` | The app is older or newer than the relay. Reload or update it, and use the same ConnKit version for both. |
