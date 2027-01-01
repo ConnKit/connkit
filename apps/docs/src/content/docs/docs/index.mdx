@@ -157,8 +157,9 @@ console.log(soFar.counts);
 
 ```ts title="participant.ts"
 
-me.onCollection(async (question) => {
-  await question.submit(question.choices[0]!); // Resolves once the relay has stored it
+me.onCollection((question) => { // Also called again after a reconnect
+  if (question.kind !== "choice" || question.remaining === 0) return;
+  question.submit(question.choices[0]!).catch(console.error); // Resolves once the relay has stored it
 });
 ```
 

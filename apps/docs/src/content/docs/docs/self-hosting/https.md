@@ -56,7 +56,7 @@ Never copy the root's private key, `rootCA-key.pem`, anywhere. Whoever has it ca
 
 ## The command's own address
 
-The command always prints `https://localhost:4000/` as the host page. A certificate for a real domain does not cover `localhost`, so open the host page at the name instead. `room.joinUrl()` uses the address from `--address`, so links and QR codes on your host page fit the certificate.
+The command always prints an address at `localhost` as the host page, such as `https://localhost:4000/`. A certificate for a real domain does not cover `localhost`, so open the host page at the name instead. `room.joinUrl()` uses the address from `--address`, so links and QR codes on your host page fit the certificate.
 
 ## Renew
 

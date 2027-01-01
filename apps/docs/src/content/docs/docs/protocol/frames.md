@@ -49,8 +49,8 @@ If the connection is lost before the answer, the request may have been carried o
 
 | Code | When |
 | --- | --- |
-| `MALFORMED` | Not JSON, binary, without `v` or `op`, or with a missing or wrong field |
-| `VERSION_UNSUPPORTED` | `v` is not `1` |
+| `MALFORMED` | Not JSON, binary, without `op`, or with a missing or wrong field |
+| `VERSION_UNSUPPORTED` | `v` is missing or not `1` |
 | `UNKNOWN_OP` | No such operation |
 | `FORBIDDEN` | Your role may not do this |
 | `RATE_LIMITED` | Over the [rate](/docs/protocol/limits/#rates). The frame was ignored. |
@@ -431,4 +431,4 @@ Participants never learn the target, the totals or the revision. Those who were 
 | `code` | One of the [error codes](/docs/reference/errors/). Newer relays may send others. |
 | `retryable` | Whether the same request can succeed later |
 
-Without a `requestId` it is about a `send` without one, or it announces the [end of the connection](/docs/protocol/connection/#the-end-of-a-connection).
+Without a `requestId` you cannot tell which frame was refused. It can be a `send` without one, a `ping` beyond the rate, a second `hello` or a frame that the relay could not read. Or it announces the [end of the connection](/docs/protocol/connection/#the-end-of-a-connection).

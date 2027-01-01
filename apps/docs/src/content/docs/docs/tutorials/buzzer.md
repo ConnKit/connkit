@@ -85,8 +85,8 @@ import { app, byId, stop, type Round } from "./shared";
 const room = await app.resumeHost().then((found) => found ?? app.host()).catch(stop);
 const names = new Map<string, string>();
 const nameOf = (id: string) => names.get(id) ?? "Somebody";
-// The number continues after a reload. A round that was open does not.
-let round: Round = { number: room.state?.number ?? 0, phase: "waiting", winner: "" };
+// A winner is still shown after a reload, and the number goes on. A round that was open does not.
+let round: Round = room.state?.phase === "over" ? room.state : { number: room.state?.number ?? 0, phase: "waiting", winner: "" };
 
 function change(next: Round) {
   round = next; // At once, so that the next press already meets the new round.

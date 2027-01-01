@@ -15,7 +15,7 @@ interface Show {
   output: { cue: { at: number } };
 }
 const app = createClient<Show>({ appId: "show" });
-const room = await app.host();
+const room = await app.host({ code: "GALA42" });
 
 document.querySelector("#go")!.addEventListener("click", () => {
   room.broadcast("cue", { at: room.clock.now() + 500 });

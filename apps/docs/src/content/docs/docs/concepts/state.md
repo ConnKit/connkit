@@ -35,7 +35,7 @@ export const app = createClient<Kitchen>({ appId: "kitchen" });
 ```ts title="host.ts"
 import { app } from "./app";
 
-const room = await app.host();
+const room = await app.host({ code: "GALA42" }); // Without it you get a random code.
 let orders = [{ number: 1, done: false }, { number: 2, done: false }];
 
 const publish = () => room.setState({ orders });
@@ -68,7 +68,7 @@ Everyone in the room can read all of the public state, whatever your app shows. 
 
 Each `setState` sends the whole document to every participant. A few updates a second are fine. For a slider or a pointer, limit how often you write, for example with the [throttle function](/docs/concepts/messages/#limits) in Messages, or send small messages while it moves and the state when it stops.
 
-Calls run one after the other, in order. Each takes a copy of the data at the time of the call, so you may go on changing your object.
+Calls run one after the other, in order. Each sends the data as it was at the time of the call. Do not change the object afterwards: `room.state` returns that same object, so the host would see a state that nobody else has. Make a new one, as `map` does above.
 
 ## Checkpoints
 

@@ -15,13 +15,15 @@ interface Race {
 declare function go(): void;
 const app = createClient<Race>({ appId: "race" });
 
-// Host: leave enough time for the message to reach everyone.
+// Host
 const room = await app.host();
-room.broadcast("start", { at: room.clock.now() + 3_000 });
 
-// Participant
+// Participant, on another device
 const participant = await app.join(room.code);
 participant.on("start", ({ at }) => participant.clock.at(at, go));
+
+// Host, once everyone is there. Leave enough time for the message to reach them.
+room.broadcast("start", { at: room.clock.now() + 3_000 });
 ```
 
 Relay time is a number of milliseconds since an arbitrary start. It is not the time of day, so do not pass it to `new Date()` and do not compare it with `Date.now()`. Two values in the SDK are wall-clock times instead, since they can come from before a restart: `savedAt` of a checkpoint and `at` of an answer.
@@ -42,7 +44,7 @@ at(time: number, run: (fired: Fired) => void): Unsubscribe
 
 Runs a function once at a relay time, or as soon as possible if that time has passed. Returns a function that cancels it. If the estimate improves meanwhile, the timer is adjusted.
 
-It never runs after the room has ended, nor after the relay's time base was reset. After a [reset](#clockstatus), plan again.
+It never runs after the room has ended. If the relay's time base was [reset](#clockstatus), it is cancelled when the device connects again and learns of it, so plan again then. During the outage itself it can still run. Cancel it in `onConnection` if it must not.
 
 | `Fired` | Type | Meaning |
 | --- | --- | --- |
@@ -77,7 +79,7 @@ A new object with each read.
 | `uncertaintyMs` | `number \| null` | Largest error `now()` can have because the way there and the way back take different times. It does not include delays of the screen, the touch sensor or the device's own clock. |
 | `ageMs` | `number \| null` | Time since the newest usable sample |
 
-The numbers are `null` before the first estimate.
+`rttMs`, `jitterMs` and `uncertaintyMs` are `null` before the first estimate, and `ageMs` before the first sample.
 
 ## clock.onChange(listener)
 

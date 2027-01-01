@@ -29,7 +29,7 @@ for (const page of readdirSync(content, { recursive: true }).filter((file) => /\
     count++;
   }
 }
-if (count === 0) process.exit(0);
+if (count === 0) throw new Error(`No code files found in pages that start with "${only}"`);
 writeFileSync(join(out, "tsconfig.json"), JSON.stringify({
   compilerOptions: {
     target: "ES2024", module: "ESNext", moduleResolution: "bundler", lib: ["ES2024", "DOM", "DOM.Iterable"], types: [],

@@ -5,6 +5,7 @@ import { join } from "node:path";
 const dist = new URL("../dist/", import.meta.url).pathname;
 const site = "https://connkit.dev";
 const pages = readdirSync(dist, { recursive: true }).filter((file) => file.endsWith(".html"));
+if (pages.length === 0) throw new Error("The site has no pages. Build it first.");
 // Code samples show markup of other pages, so they do not count.
 const read = (file) => readFileSync(join(dist, file), "utf8").replace(/<pre[\s\S]*?<\/pre>/g, "").replace(/\sdata-code="[^"]*"/g, "");
 const html = new Map(pages.map((file) => [file, read(file)]));

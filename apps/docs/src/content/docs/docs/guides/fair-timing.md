@@ -192,9 +192,11 @@ export function race(room: HostRoom<Race>): { open(): Promise<void>; cancel(): v
     round?.delays?.delete(player.id); // A new connection. The old measurement says nothing about it.
   });
   room.onConnection(cancel);
-  const { epoch } = room.clock.status;
+  let { epoch } = room.clock.status;
   room.clock.onChange((status) => {
-    if (status.epoch !== epoch) cancel(); // Times before and after cannot be compared.
+    if (status.epoch === epoch) return;
+    epoch = status.epoch;
+    cancel(); // Times before and after cannot be compared.
   });
 
   return {

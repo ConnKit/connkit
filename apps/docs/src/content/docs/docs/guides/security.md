@@ -50,7 +50,7 @@ Knowing a code does not let anyone become the host or take somebody else's place
 
 ## Remove a participant
 
-`await player.kick()` disconnects someone and frees their place. Their app gets `onClose` with `KICKED`.
+`await player.kick()` disconnects someone and frees their place. Their app gets `onClose` with `KICKED`, or with `INVALID_CREDENTIAL` if it was offline and comes back later.
 
 It is not a ban. **They can join again with the code, as someone new with a new ID.** ConnKit has nothing by which it could recognize the device. If someone keeps coming back, approve participants as above, or close the room and open a new one with another code.
 

@@ -15,7 +15,7 @@ ConnKit has no accounts. A device is whoever holds the right secret. The SDK han
 | Ticket | The SDK, for a moment | Once, within 30 seconds | Opening one WebSocket as one member |
 | Create key | The SDK of the host | Until the host has confirmed its welcome | Asking again for the room it just created |
 | Join key | The SDK of a participant | Until the participant has confirmed its welcome | Asking again for the seat it just got |
-| Resume secret | The SDK, in `sessionStorage` or the `store` you pass | Until the next welcome, or until the seat or room is gone | Returning to the same seat, also as host |
+| Resume secret | The SDK, in `sessionStorage` or the `store` you pass | Until the relay has stored the next one, which each welcome brings, or until the seat or room is gone | Returning to the same seat, also as host |
 | **Recovery code** | Whoever you give it to | Until you replace or revoke it, or the room ends | Becoming the host while the current one is gone |
 | **Transfer code** | The person who takes over | Once, within 5 minutes | Becoming the host while the current one waits |
 | Access key | The owner of an app on the managed service | Until it is revoked | Creating rooms where the app requires a key, and using reserved codes |
@@ -71,7 +71,7 @@ Both codes work with `app.adopt(code, credential)` on the new device. They have 
 | --- | --- | --- |
 | Get it with | `await room.recoveryCode()` | `await room.transfer(save)` |
 | Meant for | A host that breaks down | A planned change |
-| Works while the host is connected | No. `adopt` rejects with `HOST_ACTIVE`. | Yes |
+| Works while the host is connected | No, `adopt` rejects with `HOST_ACTIVE`. Only after the host has been restoring for 2 minutes without getting ready. | Yes |
 | Effect on the room when you get it | None | It pauses |
 | How often it works | Any number of times | Once |
 | Ends with | The next `recoveryCode()`, `revokeRecoveryCode()`, the end of the room | 5 minutes, `ready()`, a restart of the relay |

@@ -24,7 +24,7 @@ softer.onclick = () => tv.send("volume", -1);`],
       ["control.ts", `const room = await app.host();
 
 menu.onchange = () =>
-  room.setState({ menu: menu.value });`],
+  room.setState({ menu: menu.value }).catch(report);`],
       ["screen.ts", `const screen = await app.join(code);
 
 // Also right for a screen plugged in later.
@@ -37,16 +37,16 @@ screen.onState(show);`],
     files: [
       ["laptop.ts", `const room = await app.host();
 
-room.on("toggle", async (device, item) => {
-  done[item] = !done[item];
+room.on("check", (device, { item, checked }) => {
+  done = { ...done, [item]: checked };
   render(done);
-  await room.setState({ done });
+  room.setState({ done }).catch(report);
 });`],
       ["device.ts", `const list = await app.join(code);
 
 if (list.state) render(list.state.done);
 list.onState(({ done }) => render(done));
-box.onchange = () => list.send("toggle", item);`],
+box.onchange = () => list.send("check", { item, checked: box.checked });`],
     ],
   },
   {

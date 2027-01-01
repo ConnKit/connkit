@@ -31,7 +31,7 @@ The host in this example can run anywhere. The participant draws buttons in a we
 import { createClient } from "@connkit/sdk";
 
 const app = createClient({ appId: "townhall" });
-const room = await app.host();
+const room = await app.host({ code: "GALA42" });
 declare function show(counts: Readonly<Record<string, number>>): void;
 
 const poll = await room.createPoll({
@@ -40,10 +40,11 @@ const poll = await room.createPoll({
   durationMs: 60_000,
 });
 
+await new Promise((resolve) => setTimeout(resolve, 20_000)); // Give people time to answer.
 const soFar = await poll.results(); // Asks the relay, as often as you like.
 show(soFar.counts); // { Park: 3, Library: 0, Online: 1 }
 
-const result = await poll.close(); // Final
+const result = await poll.close(); // Final. Without it the poll closes after its 60 seconds.
 show(result.counts);
 ```
 

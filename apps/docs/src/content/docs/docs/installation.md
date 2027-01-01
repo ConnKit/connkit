@@ -70,7 +70,7 @@ Then run `pnpm add ./vendor/connkit-sdk-0.0.0.tgz` and `pnpm add -D ./vendor/con
 
 ## Lay out the folder
 
-A web app needs two static pages, one for the host and one for participants. `connkit serve` expects the host page at `index.html` and the page for participants at `join/index.html` in the folder it serves.
+This web app has two static pages, one for the host and one for participants. `connkit serve` serves any folder. If it has a `join/index.html`, the command also prints the address and the QR code for participants.
 
 ```text
 my-app/

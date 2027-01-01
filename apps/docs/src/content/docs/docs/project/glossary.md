@@ -13,7 +13,7 @@ One word stands for one thing in this documentation. Where the SDK has another n
 | **Broadcast** | A message from the host to all participants who are connected. |
 | **Checkpoint** | Data that the host stores on the relay for its own return or for another host. Participants never see it. See [State](/docs/concepts/state/). |
 | **Clock epoch** | The time base of relay time. It changes when a relay starts again, and then earlier times mean nothing. |
-| **Collection** | A question to participants whose answers the relay keeps until the host asks for them. See [Collections](/docs/concepts/collections/). |
+| **Collection** | A question to participants whose answers the relay keeps, until 30 minutes after it closes or until the room ends. See [Collections](/docs/concepts/collections/). |
 | **Durability** | What confirmed data survives: `memory` means the loss of the host device, `disk` also a restart of the relay. |
 | **Event** | The name of a message, such as `buzz`. You choose the names. |
 | **Frame** | One JSON object in one WebSocket message. Only matters if you read the [protocol](/docs/protocol/overview/). |

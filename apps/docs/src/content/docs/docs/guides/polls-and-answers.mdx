@@ -244,7 +244,7 @@ A host that came from `resumeHost` or `adopt` still has to call `ready` before o
 
 | Code | Cause |
 | --- | --- |
-| `FULL` | 8 questions are open, or the room has had 1,000. Close one. |
+| `FULL` | 8 questions are open, so close one. Or the room has had 1,000, and you need a new room. |
 | `MALFORMED` | Two equal choices, an empty or too long choice, no choices, or a limit out of range. A `durationMs` with a fraction counts too. |
 | `TOO_LARGE` | The prompt exceeds 4 KiB |
 | `NOT_SAVED` | The relay could not store it. Try again. |
