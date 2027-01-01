@@ -6,6 +6,8 @@ packages:
 # prototypes/m0 is a separate install so its dependencies never reach these packages.
 allowBuilds:
   esbuild: true
+  sharp: false
+  workerd: true
 catalog:
   "@types/node": 26.6.12
   "@types/react": 19.3.4

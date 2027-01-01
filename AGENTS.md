@@ -17,7 +17,7 @@ Use the skill [`connkit-docs-update`](.claude/skills/connkit-docs-update/SKILL.m
 | `packages/protocol`, `packages/transport` | `protocol/`, `reference/errors` |
 | `packages/core`, `packages/store-sqlite` | `concepts/`, `self-hosting/limits`, `self-hosting/restarts` |
 | `apps/local` | `self-hosting/`, `quickstart` |
-| `examples` | `examples`, and the tutorial that quotes it |
+| `examples`, `apps/examples` | `examples`, and the tutorial that quotes the sample |
 | `docs/implementation-plan.md`, `docs/specification.md` | `project/roadmap`, `project/status` |
 
 Build and check it with Node 24 or later and pnpm 12:
@@ -39,7 +39,7 @@ pnpm --filter @connkit/docs dev                                 # http://localho
 | [`packages/sdk`](packages/sdk/README.md), [`packages/react`](packages/react/README.md), [`packages/protocol`](packages/protocol/README.md) | The calls in their samples, or where they run, change. npm shows them, so their links are absolute or stay in the package. |
 | [`apps/local`](apps/local/README.md) | An option of `connkit` changes |
 | [`apps/docs`](apps/docs/README.md) | The site's commands or structure change |
-| [`examples`](examples/README.md) | An example is added, removed or shows something else. Also change `docs/examples` on the site and [ConnKit/examples](https://github.com/ConnKit/examples), which publishes them. |
+| [`examples`](examples/README.md) | An example is added, removed or shows something else. Also change `docs/examples` on the site and the sample list in [`apps/examples`](apps/examples), which publishes them. |
 | [`.claude/skills`](.claude/skills/README.md) | A skill is added, replaced or removed |
 
 A new package that is published gets a README. `pnpm check` finds broken links in all of them and options missing from `apps/local`.

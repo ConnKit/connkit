@@ -85,7 +85,7 @@ Follow the [certificate steps](local-deployment.md#encrypt-the-connection).
 
 ## Managed service (M4)
 
-The service is deployed. Use the [examples](https://connkit.dev/docs/examples/), which allow 10 players in a room and 30 minutes. C5 needs a higher limit for its application first, and C4 a restart of the service.
+The service is deployed. Use the [examples](https://connkit.dev/docs/examples/), which allow 10 players in a room and 30 minutes. After a publishing change, use the deployed examples for C1 to C3. C5 needs a higher limit for its application first, and C4 a restart of the service.
 
 | iOS | Android | ID | Do | Expect |
 | --- | --- | --- | --- | --- |
