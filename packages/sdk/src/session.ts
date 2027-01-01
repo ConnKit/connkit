@@ -20,8 +20,8 @@ export function retryDelay(platform: Platform, failures: number): number {
   const most = Math.min(RETRY_MS.first * 2 ** failures, RETRY_MS.most);
   return most / 2 + (platform.random() * most) / 2;
 }
-/** Attempts to deliver a goodbye that was requested while reconnecting. */
-const FAREWELL_ATTEMPTS = 6;
+/** How long to go on trying to deliver a goodbye, and to wait for the answer to each. */
+const FAREWELL_MS = { all: 60_000, answer: 5_000 };
 
 /** Pings find dead connections, which browsers do not report, and are samples for the clock. */
 const PING_MS = 2_000;
@@ -82,9 +82,9 @@ export class Session {
   #backlog: (() => void)[] | undefined = [];
   /** Requests waiting for the next connection, in the order in which they were made. */
   readonly #waiting = new Set<{ again: () => void; reject: (error: ConnKitError) => void }>();
-  /** Requested by the application while there was no socket to say it on. */
-  #farewell: "leave" | "close" | undefined;
-  #farewellAttempts = 0;
+  /** Requested by the application and not yet confirmed by the relay. `requestId` is that of the latest attempt. */
+  #farewell: { op: "leave" | "close"; until: number; failures: number; requestId?: string } | undefined;
+  #cancelFarewell = () => {};
   #cancelPing = () => {};
   #cancelWatch = () => {};
   #watching = false;
@@ -188,19 +188,19 @@ export class Session {
     });
   }
 
-  /** Ends the session from this side. Nothing is delivered afterwards. */
+  /**
+   * Ends the session from this side. Nothing is delivered afterwards. Goes on in the background until the relay has
+   * confirmed it, or the relay would hold the seat, or the whole room, until its grace period is over.
+   */
   end(op: "leave" | "close"): void {
     const before = this.#state;
     this.#stop("DISCONNECTED");
     this.#handlers = undefined;
     if (this.#backlog) this.#backlog.length = 0;
-    if (before === "online") this.#sayGoodbye(op);
-    // Otherwise the relay would hold the seat, or the whole room, until its grace period is over.
-    if (before === "reconnecting") {
-      this.#farewell = op;
-      this.#farewellAttempts = FAREWELL_ATTEMPTS;
-      this.#hurry();
-    }
+    if (before === "closed") return;
+    this.#farewell = { op, until: this.#platform.now() + FAREWELL_MS.all, failures: 0 };
+    if (before === "online") this.#sayGoodbye();
+    else this.#hurry();
   }
 
   // One socket, from its ticket to its loss.
@@ -253,7 +253,7 @@ export class Session {
     const again = this.#welcome !== undefined;
     this.#socket = socket;
     this.#welcome = welcome;
-    if (this.#farewell) return this.#sayGoodbye(this.#farewell);
+    if (this.#farewell) return this.#sayGoodbye();
     // Before the first ping, which makes the relay forget the previous secret.
     this.#options.remember(welcome.resume);
     this.#state = "online";
@@ -272,6 +272,7 @@ export class Session {
   #unbind(): void {
     this.#cancelPing();
     this.#cancelWatch();
+    this.#cancelFarewell();
     this.#asked.clear();
     const socket = this.#socket;
     this.#socket = undefined;
@@ -280,14 +281,21 @@ export class Session {
     socket.close();
   }
 
-  #sayGoodbye(op: "leave" | "close"): void {
-    this.#farewell = undefined;
-    if (this.#socket?.readyState === 1) this.#transmit({ v: 1, op, requestId: `r${++this.#requests}` });
-    this.#unbind(); // The browser sends what is queued before it closes.
+  /** The relay may stop before it has read this or stored it, so only its answer counts. */
+  #sayGoodbye(): void {
+    const farewell = this.#farewell!;
+    if (this.#socket?.readyState !== 1) return this.#lose();
+    farewell.requestId = `r${++this.#requests}`;
+    this.#transmit({ v: 1, op: farewell.op, requestId: farewell.requestId });
+    this.#cancelFarewell = this.#platform.after(FAREWELL_MS.answer, () => this.#lose());
   }
 
   /** The connection failed but the membership may not have. */
   #lose(): void {
+    if (this.#farewell) {
+      this.#unbind();
+      return void this.#reconnect(this.#farewell.failures++);
+    }
     if (this.#state !== "online") return;
     this.#unbind();
     this.#state = "reconnecting";
@@ -296,9 +304,9 @@ export class Session {
     void this.#reconnect();
   }
 
-  async #reconnect(): Promise<void> {
+  async #reconnect(failures = 0): Promise<void> {
     let hurried = false;
-    for (let attempt = 0; ; attempt++) {
+    for (let attempt = failures; ; attempt++) {
       if (!hurried) await new Promise<void>((resolve) => {
         const cancel = this.#platform.after(retryDelay(this.#platform, attempt), resolve);
         this.#hurry = () => {
@@ -316,7 +324,7 @@ export class Session {
         };
       });
       interrupted.catch(() => {});
-      if (this.#farewell && this.#farewellAttempts-- === 0) this.#farewell = undefined;
+      if (this.#farewell && this.#platform.now() >= this.#farewell.until) this.#farewell = undefined;
       if (this.#done) return;
       const timeoutMs = attempt === 0 ? RETRY_TIMEOUT_MS.first : RETRY_TIMEOUT_MS.rest;
       let ticket: Ticket;
@@ -440,6 +448,12 @@ export class Session {
   }
 
   #receive(frame: ServerFrame): void {
+    if (this.#farewell) {
+      if (!("requestId" in frame) || frame.requestId !== this.#farewell.requestId) return;
+      if (frame.op === "error" && frame.retryable) return this.#lose();
+      this.#farewell = undefined;
+      return this.#unbind();
+    }
     if (this.#state !== "online") return;
     this.#cancelWatch();
     const isHost = this.welcome.role === "host";

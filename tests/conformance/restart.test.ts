@@ -39,16 +39,21 @@ test("a relay that is killed keeps the room on disk, and a second host finishes 
     return Number(/localhost:(\d+)/.exec(out)![1]);
   };
   const port = await start(0);
-  t.after(() => child.kill());
+  const ends: (() => void)[] = [];
+  t.after(async () => {
+    for (const end of ends) end(); // While there is someone to confirm it, or they would keep trying.
+    await sleep(100);
+    child.kill();
+  });
 
   const wifi = await proxy(port); // Between the first host and the relay.
   t.after(() => wifi.close());
   const first = await at(Number(new URL(wifi.origin).port)).host();
-  t.after(() => first.close());
+  ends.push(() => first.close());
   let closed: string | undefined;
   first.onClose(({ code }) => void (closed = code));
   const phones = await Promise.all([1, 2].map(() => at(port).join(first.code)));
-  t.after(() => phones.forEach((phone) => phone.leave()));
+  ends.push(() => phones.forEach((phone) => phone.leave()));
   assert.equal(first.durability, "disk");
   const recovery = await first.recoveryCode();
   await first.setState({ round: 4 });
@@ -68,7 +73,7 @@ test("a relay that is killed keeps the room on disk, and a second host finishes 
   await assert.rejects(outdated.ready(), { code: "NOT_RESTORED" });
   // It may offer to hand on, which spares the next device the wait for its time to run out.
   const second: HostRoom<App> = await at(port).adopt(first.code, await outdated.transfer());
-  t.after(() => second.close());
+  ends.push(() => second.close());
   assert.deepEqual([(await second.getCheckpoint())!.data, second.state, [...second.players.keys()]], [{ round: 4 }, { round: 4 }, ["p1", "p2"]]);
   await second.ready();
   await until("the host", () => phones.every(({ hostOnline }) => hostOnline));
@@ -102,6 +107,21 @@ test("a code entered while the relay restarts leads into the room once the host 
   await until("the player at the host", () => joins.length > 0);
   await sleep(50);
   assert.deepEqual([joins, phone.hostOnline], [[phone.id], true]);
+});
+
+test("a room that is ended as the relay stops is gone once it is back, also if the relay never read it", async (t) => {
+  const path = join(await folder(t), "rooms.db");
+  const start = (port: number) => startServer({ port, host: "127.0.0.1", store: new SqliteStore(path) });
+  const first = await start(0);
+  const { port } = first;
+  const room = await at(port).host();
+  const closing = first.close(); // Lets go of its rooms at once, so the next frame comes too late.
+  room.close();
+  await closing;
+  const second = await start(port);
+  t.after(() => second.close());
+  assert.equal(second.relay.stats.rooms, 1);
+  await until("the end", () => second.relay.stats.rooms === 0);
 });
 
 test("a code entered while the room moves between two running relays leads to the new one", async (t) => {
@@ -149,9 +169,12 @@ test("a code entered while the room moves between two running relays leads to th
 
 test("the largest checkpoint fits through a host's connection, a larger one is refused before it is sent", async (t) => {
   const server = await startServer({ port: 0, host: "127.0.0.1" });
-  t.after(() => server.close());
   const room = await at(server.port).host();
-  t.after(() => room.close());
+  t.after(async () => {
+    room.close();
+    await sleep(50);
+    await server.close();
+  });
   assert.equal(room.durability, "memory");
   const pad = "x".repeat(256 * 1024 - 20);
   assert.equal(JSON.stringify({ round: 1, pad }).length, 256 * 1024);

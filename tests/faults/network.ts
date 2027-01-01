@@ -304,7 +304,8 @@ class Link {
     this.dead = wire.state() === "cut";
     this.#carry("up", () => {
       if (!network.running) return this.#carry("down", () => this.#close(1006, ""));
-      this.#peer = network.relay.connect({
+      const { relay } = network;
+      const peer = relay.connect({
         send: (text) => {
           this.#carry("down", () => {
             if (this.readyState !== 1) return;
@@ -320,6 +321,13 @@ class Link {
           network.clock.after(0, () => this.#peer?.closed());
         },
       }, host ? { host: true } : undefined);
+      // A process that has died hears nothing more, or it would go on writing to the store.
+      const alive = () => network.running && network.relay === relay;
+      this.#peer = peer && {
+        receive: (text) => void (alive() && peer.receive(text)),
+        pong: (id) => void (alive() && peer.pong(id)),
+        closed: () => void (alive() && peer.closed()),
+      };
       if (this.#peer) this.#carry("down", () => {
         this.readyState = 1;
         this.onopen?.();

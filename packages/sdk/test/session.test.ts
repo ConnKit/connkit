@@ -16,7 +16,9 @@ class FakeSocket {
     FakeSocket.last = this;
   }
   send(text: string) {
-    this.sent.push(JSON.parse(text));
+    const frame = JSON.parse(text);
+    this.sent.push(frame);
+    if (frame.op === "close" || frame.op === "leave") setImmediate(() => this.onmessage?.({ data: JSON.stringify({ v: 1, op: "ack", requestId: frame.requestId }) }));
   }
   close() {
     this.readyState = 3;

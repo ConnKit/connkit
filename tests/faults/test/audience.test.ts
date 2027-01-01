@@ -212,6 +212,7 @@ test("a restarted relay still has the votes, the receipts and the question", asy
   const network = new Network();
   const { room, phones } = await audience(network, 3);
   const running = await network.until(room.createPoll({ ...poll, durationMs: 120_000 }));
+  const created = network.clock.now();
   await network.run(50);
   await network.until(question(phones[0]!.player).submit("a"));
   const vote = question(phones[1]!.player).submit("b"); // On its way when the process dies.
@@ -224,7 +225,8 @@ test("a restarted relay still has the votes, the receipts and the question", asy
   assert.deepEqual(question(phones[0]!.player).submitted.map(({ choice }) => choice), ["a"]);
   // It closes when it was going to, on the new clock too.
   const left = question(phones[2]!.player).closesAt - phones[2]!.player.clock.now();
-  assert.ok(left > 100_000 && left < 106_000, String(left));
+  const due = created + 120_000 - network.clock.now();
+  assert.ok(Math.abs(left - due) < 200, `${left} instead of ${due}`);
   await network.until(question(phones[2]!.player).submit("a"));
   assert.deepEqual(await network.until(running.close()), { counts: { a: 2, b: 1, c: 0 }, total: 3, final: true });
 });

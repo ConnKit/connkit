@@ -149,7 +149,7 @@ These settle questions raised by [ADR 0001](decisions/0001-transport.md#resolve-
 - Each welcome brings a new secret. The one used to get there keeps working until the client's next frame, so a lost welcome costs nothing. Clients must send a frame, normally `ping`, right after `welcome`.
 - A member has one unused ticket at a time. Tickets from a secret that has been replaced are refused. A refused ticket is temporary for a client. Only a refused secret is final.
 - A second socket for a member replaces the first at once, even if that one still looks alive. The old one gets REPLACED, which is terminal, so two tabs cannot take a seat from each other in turns.
-- Leaving, being kicked and the end of the room revoke secrets and tickets and cancel timers. A client that wants to leave while disconnected resumes briefly to say so.
+- Leaving, being kicked and the end of the room revoke secrets and tickets and cancel timers. A client that wants to leave while disconnected resumes briefly to say so, and [repeats it until it is confirmed](#rules-fixed-in-m5).
 
 **Presence and suspension**
 
@@ -277,6 +277,17 @@ These settle questions raised by [ADR 0001](decisions/0001-transport.md#resolve-
 
 - A client that resumes repeats the request after a retryable refusal, with the delays above and for as long as the page is open. A final one ends the membership, and the client forgets its secret. An answer that makes no sense, such as a login page with status 200, is not a refusal and ends nothing.
 - Creating and adopting are repeated up to three times if the relay cannot be reached or gives an INTERNAL or unknown retryable code. Other retryable codes, such as HOST_ACTIVE, go to the application. The client keeps its claim until a final refusal, because the claim may have won.
+
+**Ending a room or leaving it**
+
+- A client that sends `close` or `leave` keeps the connection and waits for the confirmation. Without one it resumes and sends the request again. Repeating is harmless: a room ends once, and a seat is given up once.
+- Each of these confirms it:
+  - `ack` with the `requestId` of the request.
+  - A close reason or an `error` frame before the welcome that is final, such as CLOSED, KICKED or STALE_HOST.
+  - A final refusal to resume, such as EXPIRED after a room has ended, or INVALID_CREDENTIAL after a seat was given up. STALE_HOST means that another device runs the room, which is not this client's to end any more.
+- A lost connection confirms nothing, whatever was sent before. Nor does close code 1012, with which a relay stops that keeps its rooms. It may not have read the request, or not have stored the end.
+- The `ack` to `close` follows the removal of the room from the store. If a store refuses that, the relay confirms the end anyway and tries the removal again while it runs.
+- The SDK does this in the background for up to 60 s, waiting up to 5 s for each answer. After that, or if the page goes away first, the room or seat ends with its grace period.
 
 **Joining**
 

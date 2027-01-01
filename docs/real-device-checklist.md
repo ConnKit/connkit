@@ -63,6 +63,7 @@ Use a second laptop, or a tablet, on the same network. Run `pnpm cards --lan --d
 | [ ] | H7 | Lock one phone while hosts change, unlock it a minute later | It shows its own hand |
 | [ ] | H8 | Read a recovery code from one screen and type it on a tablet or phone keyboard | Accepted at the first attempt, whatever the keyboard does with case and spaces |
 | [ ] | H9 | As H5, with the player page open on a phone that has not joined. Stop the relay, enter the code there and start the relay again within 10 s. | The phone waits, then is in the room as one new player, without entering the code again |
+| [ ] | H10 | End the room on the host page, with the relay stopped just before, and start the relay again within 20 s. Keep the page open. | Phones say that the room has ended within a minute, not after 15 min |
 
 ## Votes and suggestions (M3)
 

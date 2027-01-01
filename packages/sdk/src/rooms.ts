@@ -517,7 +517,10 @@ export class HostRoom<A extends AppEvents = AppEvents> extends Room {
     this.#groups.clear();
   }
 
-  /** Ends the room for everyone and frees its code. */
+  /**
+   * Ends the room for everyone and frees its code. Returns at once. The SDK repeats it for up to a minute until the relay
+   * has confirmed it, as long as the page stays open.
+   */
   close(): void {
     this.session.end("close");
     this.dispose();
@@ -647,6 +650,7 @@ export class Participant<A extends AppEvents = AppEvents> extends Room {
     return `${this.#nonce}-${++this.#inputs}`;
   }
 
+  /** Gives up this seat. Returns at once, and is repeated like a host's `close`. */
   leave(): void {
     this.session.end("leave");
     this.dispose();
