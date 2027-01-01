@@ -1,0 +1,58 @@
+/* Starlight's theme, in the brand's colours. Starlight is dark unless data-theme is "light". */
+:root {
+  --sl-font: var(--font-body);
+  --sl-font-mono: var(--font-mono);
+  --sl-content-width: 46rem;
+  --sl-text-h1: 2.5rem;
+  --sl-text-h2: 1.75rem;
+  --sl-text-h3: 1.3rem;
+  --sl-text-h4: 1.1rem;
+}
+:root,
+::backdrop {
+  --sl-color-white: #ffffff;
+  --sl-color-gray-1: #ece7f3;
+  --sl-color-gray-2: #cfc6dd;
+  --sl-color-gray-3: #a99cbd;
+  --sl-color-gray-4: #6a5a82;
+  --sl-color-gray-5: #42325a;
+  --sl-color-gray-6: #2c1e41;
+  --sl-color-gray-7: #241737;
+  --sl-color-black: #1c112c;
+  --sl-color-accent-low: #4a2410;
+  --sl-color-accent: #ff7a14;
+  --sl-color-accent-high: #ffb27a;
+  --sl-color-text-invert: var(--ink);
+}
+:root[data-theme="light"],
+[data-theme="light"] ::backdrop {
+  --sl-color-white: #2a1a3e;
+  --sl-color-gray-1: #35244b;
+  --sl-color-gray-2: #46365c;
+  --sl-color-gray-3: #665779;
+  --sl-color-gray-4: #94889f;
+  --sl-color-gray-5: #cfc8d9;
+  --sl-color-gray-6: #ece8f2;
+  --sl-color-gray-7: #f5f3f9;
+  --sl-color-black: #ffffff;
+  --sl-color-accent-low: #ffe3cc;
+  --sl-color-accent: #b04100;
+  --sl-color-accent-high: #8a3300;
+  --sl-color-text-invert: #ffffff;
+}
+h1, h2, .site-title {
+  font-family: var(--font-display);
+  font-stretch: 110%;
+  letter-spacing: -0.015em;
+}
+h1 { font-weight: 800; }
+h2 { font-weight: 700; }
+.sl-markdown-content h2 { margin-top: 2.75rem; }
+.site-title img { height: 1.75rem; width: 1.75rem; }
+.site-title { gap: 0.5rem; font-size: 1.35rem; color: var(--sl-color-white); font-weight: 800; }
+.sl-markdown-content table { display: table; width: 100%; }
+.sl-markdown-content :is(td, th) { overflow-wrap: break-word; }
+.sl-markdown-content td:first-child code { white-space: nowrap; }
+@media (max-width: 50rem) {
+  .sl-markdown-content table { display: block; overflow-x: auto; }
+}

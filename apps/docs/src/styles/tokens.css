@@ -1,0 +1,16 @@
+@import "@fontsource-variable/anybody/standard.css";
+@import "@fontsource-variable/atkinson-hyperlegible-next";
+@import "@fontsource-variable/atkinson-hyperlegible-mono";
+
+:root {
+  /* The brand. Cord is a fill that carries ink, never text on white. Ember is the same hue for text. */
+  --cord: #ff7a14;
+  --ember: #b04100;
+  --ink: #2a1a3e;
+  --mist: #f5f3f9;
+  --peach: #ffe3cc;
+  --paper: #ffffff;
+  --font-display: "Anybody Variable", "Arial Narrow", sans-serif;
+  --font-body: "Atkinson Hyperlegible Next Variable", system-ui, sans-serif;
+  --font-mono: "Atkinson Hyperlegible Mono Variable", ui-monospace, monospace;
+}
