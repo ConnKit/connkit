@@ -3,18 +3,18 @@ title: Examples
 description: Four small apps that show events, polls, written answers and recovery, live and as source code.
 ---
 
-These four examples are web apps. Each is two static pages without server code, one for the host and one for participants. Try them at [examples.connkit.dev](https://examples.connkit.dev), where a second browser tab can stand in for a phone, or run them on your own computer.
+Open one on a big screen, then scan its code with a phone to join. A second browser tab works too.
 
-| Example | What it does | Read it for |
+| Open it | What it does | Read it for |
 | --- | --- | --- |
-| [Buzzer](#buzzer) | The first valid press wins a round | Typed events, validation, timing |
-| [Voting](#voting) | The audience picks from a list, the host shows the result | Polls, public state |
-| [Suggestions](#suggestions) | The audience writes, the host reads and shows one answer | Written answers in pages |
-| [Cards](#cards) | A card game with hidden hands that a second host can take over | Private messages, checkpoints, React |
+| [Buzzer](https://buzzer.examples.connkit.dev/) | The first valid press wins a round | [Typed events, validation, timing](#buzzer) |
+| [Voting](https://voting.examples.connkit.dev/) | The audience picks from a list, the host shows the result | [Polls, public state](#voting) |
+| [Suggestions](https://suggestions.examples.connkit.dev/) | The audience writes, the host reads and shows one answer | [Written answers in pages](#suggestions) |
+| [Cards](https://cards.examples.connkit.dev/) | A card game with hidden hands that a second host can take over | [Private messages, checkpoints, React](#cards) |
 
-ConnKit itself is not limited to web pages. [Use it in Node.js](/docs/installation/#use-it-in-nodejs) has a small host without one.
+They run on a small shared plan: a room holds at most 10 players and ends after 30 minutes. If a room cannot be opened, try again later.
 
-The live site runs on a small shared plan: a room holds at most 10 players and ends after 30 minutes.
+Each example is a web app of two static pages without server code, one for the host and one for participants. ConnKit itself is not limited to web pages. [Use it in Node.js](/docs/installation/#use-it-in-nodejs) has a small host without one. For apps that are not games, the tutorials build a [remote control](/docs/tutorials/remote-control/), [screens in sync](/docs/tutorials/screens-in-sync/) and a [shared list](/docs/tutorials/shared-list/).
 
 ## Run them yourself
 
@@ -44,7 +44,7 @@ The host opens a round, and every phone enables its button at the same moment. T
 
 An option lets the host allow for each phone's network delay, with ties when two presses are too close to call. [Make timing fair](/docs/guides/fair-timing/) explains that. To start smaller, [build a buzzer](/docs/tutorials/buzzer/) yourself.
 
-[Source of the buzzer](https://github.com/ConnKit/connkit/tree/main/examples/buzzer) · [Open it](https://buzzer.examples.connkit.dev/)
+[Open the example](https://buzzer.examples.connkit.dev/) or read its [source](https://github.com/ConnKit/connkit/tree/main/examples/buzzer).
 
 ## Voting
 
@@ -56,7 +56,7 @@ The host asks a question with 2 to 12 choices, watches the count and closes the 
 
 Reload the host page during a vote. Voting goes on meanwhile, and the page finds the open poll again.
 
-[Source of voting](https://github.com/ConnKit/connkit/tree/main/examples/voting) · [Open it](https://voting.examples.connkit.dev/)
+[Open the example](https://voting.examples.connkit.dev/) or read its [source](https://github.com/ConnKit/connkit/tree/main/examples/voting).
 
 ## Suggestions
 
@@ -65,7 +65,7 @@ Everyone can send up to five written answers to a question. The relay keeps them
 - **`createCollection` and `pages`**, reading only what is new: [`host.ts`](https://github.com/ConnKit/connkit/blob/main/examples/suggestions/src/host.ts)
 - **Text from strangers**, which is checked, shown as text and reaches other screens only when the host chooses it
 
-[Source of suggestions](https://github.com/ConnKit/connkit/tree/main/examples/suggestions) · [Open it](https://suggestions.examples.connkit.dev/)
+[Open the example](https://suggestions.examples.connkit.dev/) or read its [source](https://github.com/ConnKit/connkit/tree/main/examples/suggestions).
 
 ## Cards
 
@@ -77,7 +77,7 @@ Everyone plays a card face down, and the highest takes the trick. Each phone get
 
 To try a takeover, deal a game, get a recovery code from the host page and close that page. Open the host page in another tab, enter the room code and the recovery code, and take over. The relay may need up to 30 seconds to notice that the first host is gone. [Take over a room](/docs/guides/take-over-a-room/) describes the calls behind it.
 
-[Source of cards](https://github.com/ConnKit/connkit/tree/main/examples/cards) · [Open it](https://cards.examples.connkit.dev/)
+[Open the example](https://cards.examples.connkit.dev/) or read its [source](https://github.com/ConnKit/connkit/tree/main/examples/cards).
 
 ## Next steps
 

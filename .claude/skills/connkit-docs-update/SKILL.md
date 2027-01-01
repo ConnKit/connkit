@@ -27,7 +27,7 @@ The site is `apps/docs`. Pages are in `apps/docs/src/content/docs/docs`, called 
 | `docs/specification.md`, `docs/implementation-plan.md` | `project/roadmap`, `project/status` | `concepts/compatibility` |
 | `docs/local-deployment.md` | `self-hosting/local-network`, `self-hosting/https`, `self-hosting/restarts` | |
 
-Then search for every name and number you changed: `grep -rn '<name>' apps/docs/src`. That also finds the landing page (`src/pages/index.astro`, `src/components/Stage.astro`).
+Then search for every name and number you changed: `grep -rn '<name>' apps/docs/src`. That also finds the landing page (`src/pages/index.astro`, `src/components/Stage.astro`). Do the same in the READMEs, `git grep -n '<name>' -- '*README.md'`. `AGENTS.md` lists what each is for.
 
 If a change is not visible to anyone who uses ConnKit, no page changes. Say so in the pull request.
 
