@@ -40,9 +40,9 @@ const app = createClient<Remote>({ appId: "remote" });
 const room = await app.host();
 let volume = 5;
 showCode(room.code, room.joinUrl("join/"));
-room.on("volume", async (phone, step) => {
-  volume = Math.min(10, Math.max(0, volume + Math.sign(step)));
-  await room.setState({ volume });
+room.on("volume", (phone, step) => {
+  volume = Math.min(10, Math.max(0, volume + (step > 0 ? 1 : -1)));
+  room.setState({ volume }).catch(console.error);
 });
 
 // Any phone is a participant.
@@ -51,6 +51,8 @@ if (phone.state) show(phone.state.volume);
 phone.onState((state) => show(state.volume));
 louder.onclick = () => phone.send("volume", 1);
 ```
+
+Types describe your own apps, but anyone in the room can send anything, so a real host [validates what it receives](https://connkit.dev/docs/guides/validate-data/).
 
 The SDK is for browsers and also runs in Node. Other programs can speak the [protocol](https://connkit.dev/docs/protocol/overview/), and bindings for more platforms are planned.
 

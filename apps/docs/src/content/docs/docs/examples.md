@@ -45,7 +45,7 @@ The host opens a round, and every phone enables its button at the same moment. T
 
 An option lets the host allow for each phone's network delay, with ties when two presses are too close to call. [Make timing fair](/docs/guides/fair-timing/) explains that. To start smaller, [build a buzzer](/docs/tutorials/buzzer/) yourself.
 
-[Open the example](https://buzzer.examples.connkit.dev/) or read its [source](https://github.com/ConnKit/connkit/tree/main/examples/buzzer).
+[Open the buzzer](https://buzzer.examples.connkit.dev/) or read the [source of the buzzer](https://github.com/ConnKit/connkit/tree/main/examples/buzzer).
 
 ## Voting
 
@@ -57,7 +57,7 @@ The host asks a question with 2 to 12 choices, watches the count and closes the 
 
 Reload the host page during a vote. Voting goes on meanwhile, and the page finds the open poll again.
 
-[Open the example](https://voting.examples.connkit.dev/) or read its [source](https://github.com/ConnKit/connkit/tree/main/examples/voting).
+[Open the voting example](https://voting.examples.connkit.dev/) or read the [source of the voting example](https://github.com/ConnKit/connkit/tree/main/examples/voting).
 
 ## Suggestions
 
@@ -66,7 +66,7 @@ Everyone can send up to five written answers to a question. The relay keeps them
 - **`createCollection` and `pages`**, reading only what is new: [`host.ts`](https://github.com/ConnKit/connkit/blob/main/examples/suggestions/src/host.ts)
 - **Text from strangers**, which is checked, shown as text and reaches other screens only when the host chooses it
 
-[Open the example](https://suggestions.examples.connkit.dev/) or read its [source](https://github.com/ConnKit/connkit/tree/main/examples/suggestions).
+[Open the suggestions example](https://suggestions.examples.connkit.dev/) or read the [source of the suggestions example](https://github.com/ConnKit/connkit/tree/main/examples/suggestions).
 
 ## Cards
 
@@ -78,7 +78,7 @@ Everyone plays a card face down, and the highest takes the trick. Each phone get
 
 To try a takeover, deal a game, get a recovery code from the host page and close that page. Open the host page in another tab, enter the room code and the recovery code, and take over. The relay may need up to 30 seconds to notice that the first host is gone. [Take over a room](/docs/guides/take-over-a-room/) describes the calls behind it.
 
-[Open the example](https://cards.examples.connkit.dev/) or read its [source](https://github.com/ConnKit/connkit/tree/main/examples/cards).
+[Open the card game](https://cards.examples.connkit.dev/) or read the [source of the card game](https://github.com/ConnKit/connkit/tree/main/examples/cards).
 
 ## Next steps
 

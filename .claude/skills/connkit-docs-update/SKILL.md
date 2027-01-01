@@ -78,7 +78,7 @@ pnpm exec turbo run build typecheck test --filter=@connkit/docs
 - `build` fails on a broken internal link or anchor.
 - `typecheck` checks the titled code samples against the SDK. For one folder: `node scripts/check-snippets.mjs docs/guides` in `apps/docs`, after a build.
 - Skip nothing that fails. `.snippets/` has the files that did not type check.
-- `test` is the drift audit. It fails if an export, a public member, an error code or its `retryable`, a frame, a limit or a command line flag is missing from the reference, and if a page runs a script that does not exist.
+- `test` is the drift audit. It fails if an export, a public member, an error code or its `retryable`, a frame, a limit or its value, or a command line flag is missing from the reference, if a heading there names a member that does not exist, and if a page runs a script that does not exist.
 
 None of them reads prose. After changing behaviour without changing a name, read the pages in the table.
 

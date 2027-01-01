@@ -85,7 +85,7 @@ Follow the [certificate steps](local-deployment.md#encrypt-the-connection).
 
 ## Managed service (M4)
 
-The service is deployed. Use the examples at [examples.connkit.dev](https://examples.connkit.dev), which allow 10 players in a room and 30 minutes. C5 needs a higher limit for its application first, and C4 a restart as in the runbooks of the private repository.
+The service is deployed. Use the [examples](https://connkit.dev/docs/examples/), which allow 10 players in a room and 30 minutes. C5 needs a higher limit for its application first, and C4 a restart of the service.
 
 | iOS | Android | ID | Do | Expect |
 | --- | --- | --- | --- | --- |
@@ -101,7 +101,7 @@ The service is deployed. Use the examples at [examples.connkit.dev](https://exam
 
 ## More than one node (M5)
 
-Not possible yet: the managed service still runs one process. These need two, as described in the runbooks of the private repository once they exist.
+Not possible yet: the managed service still runs one process. These need two.
 
 | iOS | Android | ID | Do | Expect |
 | --- | --- | --- | --- | --- |
