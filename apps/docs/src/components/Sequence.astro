@@ -1,0 +1,44 @@
+---
+/**
+ * Messages between parties, from top to bottom. Each step is [from, to, text], by the actors' positions in `actors`.
+ * A step from an actor to itself is something that it does alone.
+ */
+interface Props {
+  label: string;
+  actors: string[];
+  steps: [from: number, to: number, text: string][];
+}
+const { label, actors, steps } = Astro.props;
+const place = (from: number, to: number) => (from === to
+  ? `grid-column: ${2 * from + 1} / span 2`
+  : `grid-column: ${2 * Math.min(from, to) + 2} / ${2 * Math.max(from, to) + 2}`);
+---
+<figure class="sequence not-content" style={`--actors: ${actors.length}`}>
+  <div class="scroll" tabindex="0" role="group" aria-label={label}>
+    <div class="grid actors" aria-hidden="true">{actors.map((actor) => <b>{actor}</b>)}</div>
+    <ol class="grid">
+      {actors.map((_, i) => <i aria-hidden="true" style={`grid-column: ${2 * i + 1} / span 2; grid-row: 1 / ${steps.length + 1}`} />)}
+      {steps.map(([from, to, text], row) => (
+        <li class:list={[from === to ? "alone" : from < to ? "right" : "left"]} style={`${place(from, to)}; grid-row: ${row + 1}`}>
+          <span class="sr-only">{from === to ? `${actors[from]}: ` : `${actors[from]} to ${actors[to]}: `}</span>
+          <span>{text}</span>
+        </li>
+      ))}
+    </ol>
+  </div>
+</figure>
+<style>
+  .sequence { margin: 1.5rem 0; }
+  .scroll { overflow-x: auto; padding: 1.25rem 0.5rem; background: var(--sl-color-gray-7); border: 1px solid var(--sl-color-gray-5); border-radius: 6px; }
+  .grid { display: grid; grid-template-columns: repeat(calc(var(--actors) * 2), minmax(4.5rem, 1fr)); min-width: calc(var(--actors) * 9rem); margin: 0; padding: 0; list-style: none; }
+  .actors b { grid-column: span 2; justify-self: center; color: var(--sl-color-white); padding-bottom: 0.5rem; }
+  i { justify-self: center; width: 2px; background: var(--sl-color-gray-5); }
+  li { position: relative; margin: 0.35rem 0; padding: 0 0.9rem 0.6rem; text-align: center; font-size: 0.9rem; line-height: 1.35; border-bottom: 3px solid var(--cord); }
+  li > span:last-child { background: var(--sl-color-gray-7); padding-inline: 0.25rem; }
+  li::after { content: ""; position: absolute; bottom: -8px; border: 6.5px solid transparent; }
+  .right::after { right: -1px; border-left: 10px solid var(--cord); border-right: 0; }
+  .left::after { left: -1px; border-right: 10px solid var(--cord); border-left: 0; }
+  .alone { border: 1px solid var(--sl-color-gray-4); border-radius: 4px; background: var(--sl-color-black); padding: 0.4rem 0.6rem; margin-inline: 0.4rem; }
+  .alone::after { content: none; }
+  .alone > span:last-child { background: none; }
+</style>

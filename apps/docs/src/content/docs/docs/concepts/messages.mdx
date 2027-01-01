@@ -1,0 +1,221 @@
+---
+title: Messages
+description: Events between host and participants, what order they keep, what can be lost, and how to confirm the important ones.
+---
+
+import Sequence from "../../../../components/Sequence.astro";
+
+A message is an event name and some JSON. Messages are fast and light, and they are not stored: a device gets a message if it is connected at that moment, and never otherwise.
+
+Use messages for things that happen, such as a button press, a sound to play or a new reading from a sensor. Use [public state](/docs/concepts/state/) for things that are, such as the current slide or the score.
+
+## Send and receive
+
+```ts title="host.ts"
+import { createClient } from "@connkit/sdk";
+
+interface Lights {
+  input: { toggle: { lamp: string; id: string } };
+  output: { flash: { color: string }; done: { id: string } };
+}
+const app = createClient<Lights>({ appId: "lights" });
+const room = await app.host();
+
+room.on("toggle", (player, { lamp, id }) => {
+  console.log(`${player.id} wants ${lamp}`);
+  player.send("done", { id });              // To one participant
+  room.broadcast("flash", { color: "red" }); // To everyone but the host
+  room.group("stage").send("flash", { color: "blue" }); // To a group
+});
+```
+
+| Call | Reaches |
+| --- | --- |
+| `room.broadcast(event, data)` | Every participant who is connected |
+| `room.group(name).send(event, data)` | Those of them who are in the group when the message reaches the relay |
+| `player.send(event, data)` on the host | That participant |
+| `room.sendTo(memberId, event, data)` | The same, if you have only the ID, as with an [answer](/docs/concepts/collections/) |
+| `player.send(event, data)` on a participant | The host |
+
+The host does not get its own broadcasts. A group without members is no error.
+
+The data is sent as JSON. A `Date`, a `Map`, a typed array or a function does not survive that, so the types refuse them. Binary data is not supported. Encode small amounts as text, and load images over HTTP.
+
+Messages of an unknown event, or for which there is no listener, are dropped without an error.
+
+### Register listeners at once
+
+Messages that arrive right after `host()` or `join()` wait until the current task has finished, so that you can add listeners. An `await` in between can be too long:
+
+```ts
+const room = await app.host();
+room.on("toggle", onToggle); // Right
+const recovery = await room.recoveryCode();
+room.on("toggle", onToggle); // Too late. Input may have been dropped.
+```
+
+## What send returns
+
+`send` and `broadcast` return at once. The result tells what happened on this device:
+
+| Result | Meaning | What to do |
+| --- | --- | --- |
+| `SENT` | Handed to the network | Nothing. It may still be lost. |
+| `DISCONNECTED` | This device has no connection right now | Show that it is reconnecting |
+| `PAUSED` | This device is connected, the recipient is not. On a participant: the host is away or not ready. | Show that the host is away |
+| `BACKPRESSURE` | More than 256 KiB wait to be sent | Send less, or skip this update |
+
+Everything except `SENT` means that the message was dropped. It is not sent later.
+
+`SENT` does not mean that it has arrived. The relay can still refuse it, for example because you send too fast. Such refusals arrive in `onError`:
+
+```ts
+player.onError((error) => console.warn(error.code)); // RATE_LIMITED, HOST_AWAY, ...
+```
+
+`send` throws a `ConnKitError` if the mistake is in the call itself: `TOO_LARGE`, or `INVALID_DATA` if the data cannot be turned into JSON.
+
+## Order
+
+- **All input to the host is in one order**, over all participants. The relay numbers it, and the third argument of a listener has that number as `timing.seq`.
+- **What the host sends arrives in the order in which it was sent**, for each participant. That includes its public state.
+- **Two participants can get the same broadcast at different times.** Let them act at the same moment with the [shared clock](/docs/concepts/time/).
+
+`setState` is asynchronous. A broadcast that you send right after calling it, without `await`, goes out first. If a message refers to new state, wait for it:
+
+```ts
+await room.setState({ round: 2 });
+room.broadcast("open", { round: 2 });
+```
+
+## Delivery guarantees
+
+A message is delivered **at most once**. ConnKit never repeats one, so your listener does not hear the same `send` twice. It can be lost in these cases:
+
+- The sender or the recipient had no connection, even for a moment.
+- The connection broke while the message was on its way.
+- The relay restarted.
+
+Nothing is queued for a device that is away, and there is no replay when it comes back. This is deliberate. A buzzer press that arrives ten seconds late is worse than none, and a list of old updates is worth less than the current state.
+
+So after every reconnect, bring the device up to date instead of trying to find out what it missed:
+
+- Public state and open polls come by themselves.
+- Anything else the host sends again when `room.onPresence` reports `online`.
+
+[Handle disconnects](/docs/guides/handle-disconnects/) shows that for both sides.
+
+## Confirm an important message
+
+If the person must know whether an action counted, have the host answer. Give each action an ID, so that the host recognizes a repeat:
+
+<Sequence
+  label="An order is confirmed although the first confirmation was lost"
+  actors={["Participant", "Relay", "Host"]}
+  steps={[
+    [0, 1, "order, id a1"],
+    [1, 2, "order, id a1"],
+    [2, 2, "stores a1"],
+    [2, 1, "ordered a1"],
+    [1, 1, "connection to the participant is lost"],
+    [0, 1, "order again, id a1"],
+    [1, 2, "order, id a1"],
+    [2, 2, "knows a1, changes nothing"],
+    [2, 1, "ordered a1"],
+    [1, 0, "ordered a1"],
+  ]}
+/>
+
+```ts title="order.ts"
+import { createClient, type HostRoom, type Participant } from "@connkit/sdk";
+
+interface Bar {
+  input: { order: { id: string; drink: string } };
+  output: { ordered: { id: string } };
+}
+export const app = createClient<Bar>({ appId: "bar" });
+
+/** Participant. Resolves once the host has the order. */
+export function order(player: Participant<Bar>, drink: string): Promise<void> {
+  const id = player.nextInputId(); // Once for each tap, not for each attempt.
+  return new Promise((resolve) => {
+    const attempt = () => void player.send("order", { id, drink });
+    const timer = setInterval(attempt, 3_000);
+    const stop = player.on("ordered", (answer) => {
+      if (answer.id !== id) return;
+      clearInterval(timer);
+      stop();
+      resolve();
+    });
+    attempt();
+  });
+}
+
+/** Host. */
+export function takeOrders(room: HostRoom<Bar>, orders: Map<string, string>) {
+  room.on("order", (player, { id, drink }) => {
+    const key = `${player.id}/${id}`; // IDs are made up by participants.
+    if (!orders.has(key)) orders.set(key, drink);
+    player.send("ordered", { id });
+  });
+}
+```
+
+Do not repeat time-critical input such as a buzzer press. If the result must outlive the host device, save a [checkpoint](/docs/concepts/state/#checkpoints) before you confirm.
+
+If all you need is one answer from each person, use a [poll or a box](/docs/concepts/collections/). Those do all of this for you.
+
+## What is confirmed by itself
+
+Some operations return a promise that resolves only after the relay has confirmed them. They are not messages:
+
+| Operation | If the connection is lost before the confirmation |
+| --- | --- |
+| `question.submit()` | Sent again by the SDK. It still counts once. |
+| `addToGroup`, `removeFromGroup`, `ready`, `createPoll`, `createCollection`, results and reads | Sent again by the SDK |
+| `setState`, `checkpoint` | Rejects with `DISCONNECTED`. It may have been stored or not. Write the current value again once you are connected. |
+| `kick`, `mark`, `timing`, `recoveryCode`, `transfer` | Rejects with `DISCONNECTED`. Call it again if you still need it. |
+
+"Sent again" goes on until the connection is back or the room is over.
+
+## Limits
+
+| | Participant | Host |
+| --- | --- | --- |
+| Messages a second | 20 | 200 |
+| In a burst | 40 | 400 |
+| Event name | 64 bytes | 64 bytes |
+| Data of one message, as JSON | 16 KiB | 16 KiB |
+
+Everything a device sends counts towards the rate, including the SDK's own pings, of which there is one every two seconds or so. Messages beyond it are dropped, and `onError` gets `RATE_LIMITED`. The connection stays.
+
+Browser events such as `input` and `pointermove` fire more often than 20 times a second, and so do many sensors. Limit them, and always send the last value:
+
+```ts title="throttle.ts"
+/** Calls `send` at most once in `ms`, and always with the last value. */
+export function throttle<T>(send: (value: T) => void, ms = 100): (value: T) => void {
+  let latest: T;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let due = 0;
+  return (value) => {
+    latest = value;
+    timer ??= setTimeout(() => {
+      timer = undefined;
+      due = Date.now() + ms;
+      send(latest);
+    }, Math.max(0, due - Date.now()));
+  };
+}
+```
+
+All that a host causes to be delivered in one room is limited as well, to 8 MiB a second with bursts of 16 MiB. One broadcast of 16 KiB to 250 participants is 4 MB. Beyond the limit a broadcast reaches nobody, and the host gets `RATE_LIMITED`.
+
+### Slow receivers
+
+If a device reads more slowly than the relay sends, the relay keeps at most 512 KiB or 2 seconds of data for it. Then it cuts the connection. The device reconnects and gets the current state. The relay never leaves out single messages to let a slow device catch up, so the device always notices that it missed something.
+
+## Next steps
+
+- [State and checkpoints](/docs/concepts/state/) is the alternative for everything that should last.
+- [Handle disconnects](/docs/guides/handle-disconnects/) shows what to do around an outage.
+- [Protocol limits](/docs/protocol/limits/) lists every limit.

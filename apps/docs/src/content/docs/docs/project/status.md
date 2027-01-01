@@ -1,0 +1,59 @@
+---
+title: Project status
+description: What works in ConnKit today, how it was tested, and what nobody has tried yet.
+---
+
+ConnKit is in early development. Everything in this documentation works unless it is marked as planned, but it has not been tried on real phones or under load.
+
+## At a glance
+
+| Part | State |
+| --- | --- |
+| SDK and React bindings | Work, in TypeScript, for browsers. The SDK also runs in Node.js 24 or later. Not on npm, so you use them from the [repository](https://github.com/ConnKit/connkit). |
+| Apps on other platforms | Possible through the [open protocol](/docs/protocol/write-a-client/). Bindings are [planned](/docs/project/roadmap/). |
+| Relay, the `connkit` command | Works, with rooms in memory or in a file. Not on npm either. |
+| Protocol version 1 | Written down and covered by [fixtures](/docs/protocol/overview/#fixtures). Not frozen before the first release. |
+| Managed service | [Private beta](/docs/managed-service/). Sign-up is not open. |
+| Licence | Not chosen yet |
+
+Without a licence, the code is public but you have no general permission to use it in your own products. Ask in the repository if that matters to you now.
+
+## What works
+
+- Rooms with a code, private messages, broadcasts and groups.
+- Participants and hosts that come back after lost connections and sleep, and in a browser after reloads, with the same identity.
+- Public state for everyone, and checkpoints for the host.
+- Taking over a room on a second device, planned or after a failure.
+- Polls and written answers that the relay collects.
+- A clock that all devices share, and estimates of when an input was sent.
+- Rooms that outlive a restart of the relay.
+- Use without an internet connection, on a local network.
+
+## How it was tested
+
+- **Automated tests** cover the protocol, the relay, both kinds of storage and the SDK.
+- **Simulated networks** run the real SDK and relay with unequal delays, jitter, stalls, lost connections and clocks that drift.
+- **Headless desktop Chromium** plays the examples from start to end, including reloads, lost connections and a change of host.
+- **Node.js** runs a host and a participant with the packed SDK, without a browser.
+- **Python** checks the fixtures with a separate validator, so that the protocol does not depend on one implementation.
+
+Every result has its conditions and limits in [`docs/results`](https://github.com/ConnKit/connkit/tree/main/docs/results).
+
+## What has not been tested
+
+| Not tested | What could differ |
+| --- | --- |
+| Real phones, iOS or Android | How long a locked phone keeps its connection, and what remains of a page that the system has discarded |
+| Safari and Firefox | Anything that depends on the browser |
+| Real Wi-Fi at a venue | Access points that separate devices, weak signals, login pages |
+| Sustained load | How many devices one relay can serve. No number is claimed. |
+| Time between two physical screens | Display and touch delays are not part of any measurement so far |
+| Certificates on phones | HTTPS on a local network was tested without a phone |
+
+The [real device checklist](https://github.com/ConnKit/connkit/blob/main/docs/real-device-checklist.md) has the steps for these. If you can try some on your devices, please report the result as an [issue](https://github.com/ConnKit/connkit/issues), also if all went well.
+
+## Should you use it?
+
+For trying out an idea, yes. For an event, rehearse with the same devices and the same network first, and keep a way to go on without it. For a product, wait for a release and a licence.
+
+[Roadmap](/docs/project/roadmap/) shows what comes next.

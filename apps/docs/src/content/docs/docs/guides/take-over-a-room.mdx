@@ -1,0 +1,321 @@
+---
+title: Take over a room
+description: Save what a second host device needs, give it a recovery code, and restore the event without contradicting what participants have seen.
+---
+
+import Sequence from "../../../../components/Sequence.astro";
+
+The host runs the logic of your app. If its laptop breaks, another device can become the host of the same room. Participants stay connected and wait. They do not join again.
+
+ConnKit moves the host's seat and keeps what the host saved. It never chooses a new host by itself: a person enters a code on the new device. And it does not copy the host's variables, so your app has to save them.
+
+This guide builds a raffle. A winner who has been announced must still be the winner after a takeover.
+
+## Before you start
+
+- The second device must reach the same relay under the same app ID. On a local network, open a web host at the network address that the relay prints, and give other programs that address as `endpoint`. `localhost` is a different computer on every device.
+- The relay must survive. If it runs on the laptop that breaks, everything is gone. Run it on another machine to be able to lose the host.
+
+## Describe what is saved
+
+A checkpoint is one JSON value of up to 256 KiB. Each one replaces the last. Only hosts can read it, so it may hold secrets. Public state is different: every participant gets it.
+
+```ts title="shared.ts"
+import { createClient } from "@connkit/sdk";
+
+export type Saved = {
+  entrants: Record<string, string>; // Name by participant ID
+  winners: { id: string; name: string }[];
+};
+export interface Raffle {
+  input: { enter: string };
+  output: { entered: null; won: null };
+  state: { winners: string[] };
+  checkpoint: Saved;
+}
+
+export const app = createClient<Raffle>({
+  appId: "raffle",
+  checkpoint: { schema: 1 },
+  validate: {
+    input: {
+      enter(data) {
+        if (typeof data !== "string" || data.trim() === "" || data.length > 30) throw new Error("Expected a name");
+        return data.trim();
+      },
+    },
+  },
+});
+```
+
+Save everything that the new host cannot work out: scores, whose turn it is, names, the IDs of actions you have confirmed. Leave out what the relay keeps anyway, which is the participants, their groups, the public state, and polls with their answers.
+
+## Save first, then announce
+
+Always in this order:
+
+1. Work out the next state.
+2. `await room.checkpoint(next)`.
+3. Tell participants.
+
+If you announce first and the laptop dies before the save, the new host draws somebody else.
+
+<Sequence label="Save before announcing" actors={["Participant", "Relay", "Host"]} steps={[
+  [2, 2, "draw a winner"],
+  [2, 1, "checkpoint"],
+  [1, 2, "saved"],
+  [2, 0, "won"],
+]} />
+
+```ts title="host.ts"
+import { ConnKitError, type HostRoom } from "@connkit/sdk";
+import { app, type Raffle, type Saved } from "./shared";
+
+/** Resolves once this is certainly saved. */
+async function save(room: HostRoom<Raffle>, data: Saved): Promise<void> {
+  for (;;) {
+    try {
+      await room.checkpoint(data);
+      return;
+    } catch (error) {
+      const again = error instanceof ConnKitError && error.retryable && room.stats.state !== "closed";
+      if (!again) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+    }
+  }
+}
+```
+
+`checkpoint` does not wait for a lost connection. If it rejects with `DISCONNECTED` or `UNREACHABLE`, the data **may have been saved or not**. Until you know, tell participants neither the old nor the new state. Repeating the save until it succeeds, as above, settles it.
+
+## Run the event
+
+```ts title="host.ts"
+export class Host {
+  readonly room: HostRoom<Raffle>;
+  /** Undefined until it is restored, so that nothing overwrites the checkpoint before. */
+  game: Saved | undefined;
+  #work: Promise<unknown> = Promise.resolve();
+
+  constructor(room: HostRoom<Raffle>) {
+    this.room = room;
+    room.on("enter", (player, name) => {
+      this.#change(
+        (game) => ({ ...game, entrants: { ...game.entrants, [player.id]: name } }),
+        () => void player.send("entered", null),
+      );
+    });
+    room.onConnection((state) => {
+      if (state === "online") this.#change((game) => game, () => this.publish()); // Repeat what was lost.
+    });
+  }
+
+  /** With the first state of a new room, or a restored one. */
+  async start(game: Saved): Promise<void> {
+    await save(this.room, game);
+    this.game = game;
+    this.publish();
+  }
+
+  draw(): void {
+    this.#change(
+      (game) => {
+        const left = Object.entries(game.entrants).filter(([id]) => !game.winners.some((winner) => winner.id === id));
+        const [id, name] = left[Math.floor(Math.random() * left.length)] ?? [];
+        return id === undefined || name === undefined ? game : { ...game, winners: [...game.winners, { id, name }] };
+      },
+      () => this.publish(),
+    );
+  }
+
+  /** One change after the other, each saved before anyone hears of it. */
+  #change(next: (game: Saved) => Saved, announce: () => void): void {
+    this.#work = this.#work.then(async () => {
+      if (!this.game) return;
+      const game = next(this.game);
+      await save(this.room, game);
+      this.game = game;
+      announce();
+    }).catch(console.error);
+  }
+
+  publish(): void {
+    if (!this.game) return;
+    this.room.setState({ winners: this.game.winners.map(({ name }) => name) }).catch(console.error);
+    for (const { id } of this.game.winners) this.room.players.get(id)?.send("won", null);
+  }
+
+  /** For `transfer`: waits for changes under way. */
+  async settle(): Promise<void> {
+    await this.#work;
+    if (this.game) await save(this.room, this.game);
+  }
+}
+```
+
+The queue in `#change` matters. Two inputs that arrive close together would otherwise both start from the same old state, and one would be lost.
+
+## Get a recovery code
+
+```ts title="host.ts"
+declare const recoveryButton: HTMLButtonElement;
+declare const recoveryText: HTMLElement;
+
+export function offerRecovery(room: HostRoom<Raffle>): void {
+  recoveryButton.onclick = async () => {
+    recoveryText.textContent = await room.recoveryCode().catch((error: Error) => error.message);
+  };
+}
+```
+
+`recoveryCode` returns 16 characters in groups of four. Get it at the start of the event, while nothing is wrong. You cannot get one from a device that is already broken.
+
+:::caution[Whoever has the code can become the host]
+They see the checkpoint and control the room, as soon as the current host is disconnected.
+
+- Write it on paper, or put it into a password manager that the second person can open.
+- Do not show it on a projected screen, and do not log it or send it to participants.
+- Do not store it on the host laptop only. That is the device you expect to lose.
+:::
+
+Each call makes a new code, and **earlier ones stop working**. So call it from a button and not each time the app starts, or the code on your paper becomes useless. A code stays valid after it was used. After a takeover, make a new one on the new device. `revokeRecoveryCode()` cancels it without a replacement.
+
+## Take over on another device
+
+Offer a form in the host app for the room code and the recovery code:
+
+```ts title="host.ts"
+/** Starts, resumes or takes over. `open` is one of the three. */
+export async function begin(open: () => Promise<HostRoom<Raffle> | undefined>): Promise<Host | undefined> {
+  const room = await open();
+  if (!room) return undefined;
+  const host = new Host(room); // Adds its listeners before anything else is awaited.
+  const empty: Saved = { entrants: {}, winners: [] };
+  if (room.status === "active") {
+    await host.start(empty); // A new room. From here on there is always something to restore.
+    return host;
+  }
+  const saved = await room.getCheckpoint();
+  await host.start(saved ? reconcile(saved.data, room) : empty); // First what participants should see,
+  await room.ready({ restart: saved === undefined }); // then the permission to act on it.
+  return host;
+}
+
+export const create = () => begin(() => app.host());
+export const resume = () => begin(() => app.resumeHost());
+export const takeOver = (code: string, recovery: string) => begin(() => app.adopt(code, recovery));
+```
+
+`adopt` gives you a room with the status `restoring`. Participants see that the host is away, and their messages are refused. In this time you can read the checkpoint, save, publish state and send messages. `ready` ends it. Participants then get `onHostChange(true)`.
+
+The same code serves a host that was reloaded in the browser, or a program that was restarted with a [`store`](/docs/guides/handle-disconnects/#without-a-browser). `resumeHost` needs no code, but the app has lost its variables just like a new device.
+
+`adopt` can reject:
+
+| Code | Meaning | What to do |
+| --- | --- | --- |
+| `HOST_ACTIVE` | The current host still counts as connected | Try again. The relay needs up to 30 seconds to notice that a device is gone. |
+| `INVALID_CREDENTIAL` | The recovery code is wrong, or a newer one was issued | Check it. Dashes, spaces and case do not matter. |
+| `NOT_FOUND` | No such room on this relay | Check the room code, and that both devices use the same relay |
+| `STALE_HOST` | Another device took over while you tried | Stop. That device is the host now. |
+
+A device that only came back and is not `ready` after 2 minutes can also be replaced with a recovery code.
+
+If the old host comes back later, it gets `STALE_HOST`, in `onClose` or from `resumeHost`. Show it, and do not open a new room automatically. Nothing the old host does can change the room any more.
+
+## Leave out those who are gone
+
+The checkpoint is from the past. Some participants may have left since, and the new host gets no `onLeave` for them. Compare with `room.players`, which has everyone who is still in the room, connected or not:
+
+```ts title="host.ts"
+function reconcile(saved: Saved, room: HostRoom<Raffle>): Saved {
+  return {
+    ...saved, // Winners stay, even if they have gone home.
+    entrants: Object.fromEntries(Object.entries(saved.entrants).filter(([id]) => room.players.has(id))),
+  };
+}
+```
+
+The opposite also happens: someone is in `room.players` and not in the checkpoint, because they joined after the last save. Treat them as new. `onJoin` is not called for them, since they joined before.
+
+Inputs that the old host received but had not saved are gone. Participants who got no confirmation should send them again. [Handle disconnects](/docs/guides/handle-disconnects/#decide-what-to-repeat) shows how.
+
+## Move to another device on purpose
+
+To swap laptops while the first one still works, use `transfer`. It does not need a recovery code:
+
+```ts title="move.ts"
+import type { Host } from "./host";
+
+/** Returns the code to enter on the other device. */
+export const handOver = (host: Host): Promise<string> => host.room.transfer(() => host.settle());
+```
+
+1. The room pauses, as in a takeover.
+2. Your function runs and makes the last checkpoint.
+3. You get a code for `adopt`, which works once and for 5 minutes. Unlike a recovery code it works while the old host is connected.
+4. When the other device has taken over, this one gets `STALE_HOST` in `onClose`.
+
+Until then the room stays paused, even if the code expires, and it ends if it is paused for 15 minutes. Show a "Stay on this device" button that calls `room.ready()`. That resumes the event here and cancels the code. If `transfer` rejects, the event goes on here.
+
+Do not draw a winner or change anything else between `transfer` and the takeover, since the other device already has the last checkpoint. Disable the controls while `room.status` is `restoring`.
+
+## Change the format of the checkpoint
+
+A new version of your app may save in a different format. Raise `schema` then. A host that finds a checkpoint with another number gets `INCOMPATIBLE` from `getCheckpoint`, and the room stays paused. To accept old checkpoints, convert them:
+
+```ts title="migrate.ts"
+import { createClient } from "@connkit/sdk";
+import type { Raffle, Saved } from "./shared";
+
+/** Version 1 stored only the names of the winners. */
+type Version1 = { entrants: Record<string, string>; winners: string[] };
+
+export const app = createClient<Raffle>({
+  appId: "raffle",
+  checkpoint: {
+    schema: 2,
+    read(data, schema) {
+      if (schema === 2) return data as Saved;
+      if (schema !== 1) throw new Error("Unknown version");
+      const old = data as Version1;
+      return { ...old, winners: old.winners.map((name) => ({ id: "", name })) };
+    },
+  },
+});
+```
+
+With `read`, you decide what is acceptable, so throw for a schema that you do not know. That becomes `INCOMPATIBLE` too.
+
+When it happens during an event, offer two ways on:
+
+- Open the version of the app that made the checkpoint and take over with that one.
+- Start over with the same participants: `room.ready({ restart: true })`.
+
+Without a readable checkpoint, `ready()` rejects with `NOT_RESTORED`. That protects participants from a host that knows nothing of their event. `restart: true` says that this is intended.
+
+## What survives what
+
+| Lost | What is left |
+| --- | --- |
+| The host's variables, by a reload or restart | Everything the relay has. `resumeHost` in the same browser tab, or with the same `store`. |
+| The host device | Everything the relay has. `adopt` with a recovery code, within 15 minutes. |
+| The relay process, started with `--data` | Everything it confirmed, except an unused transfer code |
+| The relay process without `--data` | Nothing |
+
+`room.durability` is `"disk"` or `"memory"` accordingly. Show a warning for `"memory"` if the event matters.
+
+## Try it before the event
+
+1. Start the event on one device, get a recovery code and do something that should survive.
+2. Close the host app without ending the room.
+3. Take over on the second device.
+4. Check that participants see the same as before, and that the next action works.
+
+The [cards example](https://github.com/ConnKit/connkit/tree/main/examples/cards/src) has all of this, including the forms. Its `dealer.ts` is a larger version of the class above.
+
+## Next steps
+
+- [State](/docs/concepts/state/) compares public state, checkpoints and messages.
+- [Restarts](/docs/self-hosting/restarts/) covers keeping rooms on disk.
+- [Security](/docs/guides/security/) has more on recovery codes.

@@ -1,0 +1,65 @@
+---
+title: Roadmap
+description: What is done, what is being built and what is planned for ConnKit.
+---
+
+This is the order in which ConnKit is being built. Plans can change, and there are no dates. Nothing under "Planned" exists yet, so do not build on it.
+
+| Milestone | What you get | State |
+| --- | --- | --- |
+| M0 | The decision for plain WebSockets and JSON | Done |
+| M1 | Rooms, codes, messages and a relay on your laptop | Done |
+| M2 | Reconnection, presence and a shared clock | Done |
+| M3 | A second host, saved state, groups, polls, React | Done |
+| M4 | The managed service, in private beta | Done |
+| M5 | Rooms that continue when a relay process is lost | In progress |
+| M6 | A managed service that is open to everyone | Planned |
+| M7 | Rooms for audiences of thousands | Planned |
+
+"Done" means built and tested in simulation and desktop Chromium. Several steps on [real devices](/docs/project/status/#what-has-not-been-tested) are still open for M1 to M4.
+
+## In progress
+
+**M5: rooms that outlive a relay process.** When a relay process fails or is updated, another one should continue its rooms. Participants and hosts stay in the same room and enter no code again.
+
+The part on the side of the client is there already:
+
+- Every refusal says whether trying again can help, in `retryable`.
+- `join` waits up to 20 seconds for a relay that restarts, without taking two seats.
+- A room can end or be left while the relay restarts, and the SDK repeats the request until it is confirmed.
+
+Still missing is that several processes share the work.
+
+## Planned
+
+**M6: the managed service for everyone.** Open sign-up, published prices and limits, and a way to cap what you spend. Before that, a licence for the code and rules for deleting data have to be settled.
+
+**M7: large audiences.** The goal is a vote with 5,000 people in one room. This needs:
+
+- A mode in which participants only answer questions and send no other messages.
+- Presence as a total for the host, instead of one event for every person.
+- Measurements, and published limits that follow from them.
+
+**Bindings for platforms other than the web.** Today there is one SDK, for browsers and Node.js. Apps on other platforms can take part already by [speaking the protocol](/docs/protocol/write-a-client/), but have to handle reconnection and time themselves.
+
+**Smaller things**, not tied to a milestone:
+
+- Packages on npm: `@connkit/sdk`, `@connkit/react`, `@connkit/protocol` and `@connkit/server`, which has the `connkit` command.
+- An open-source licence.
+- Tests with real phones, in real venues.
+
+## Under consideration
+
+- **A fallback for networks that block WebSockets.** Only if tests in venues show that enough phones are affected.
+- **One web page to join any application.** Codes are only unique within an application, so this needs a way to choose it.
+
+## Not planned
+
+ConnKit will not do these. Use something else for them, possibly next to it:
+
+- Physics and fast action that is simulated on every device in step.
+- Voice and video.
+- Choosing a new host among the participants by itself. Taking over needs a code, so that a stranger cannot become the host.
+- Game logic on the relay. It runs on the host.
+
+The [implementation plan](https://github.com/ConnKit/connkit/blob/main/docs/implementation-plan.md) has the criteria for each milestone. To ask for something, open an [issue](https://github.com/ConnKit/connkit/issues).

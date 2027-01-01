@@ -5,9 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "astro dev",
-     "build": "astro build --force && node scripts/check-links.mjs",
+    "build": "astro build --force && node scripts/check-links.mjs",
     "preview": "astro preview",
-    "typecheck": "node scripts/check-snippets.mjs"
+    "typecheck": "node scripts/check-snippets.mjs",
+    "test": "node scripts/check-drift.mjs"
   },
   "dependencies": {
     "@astrojs/starlight": "^0.43.4",
@@ -22,6 +23,7 @@
     "@connkit/sdk": "workspace:*",
     "@types/react": "catalog:",
     "react": "catalog:",
-    "typescript": "catalog:"
+    "typescript": "catalog:",
+    "uqr": "catalog:"
   }
 }

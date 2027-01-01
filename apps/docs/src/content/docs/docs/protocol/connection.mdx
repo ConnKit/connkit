@@ -1,0 +1,188 @@
+---
+title: Connection
+description: The life of a WebSocket connection, from hello to the close code, and how a client comes back without losing its seat.
+---
+import Sequence from "../../../../components/Sequence.astro";
+
+A connection belongs to one member of one room. A member outlives its connections: after a lost one, the client gets a new ticket and continues as the same member.
+
+<Sequence label="A participant enters, loses its connection and comes back" actors={["Participant", "Relay", "Host"]} steps={[
+  [0, 1, "POST joins with code and key"],
+  [1, 0, "sessionId, relayUrl, ticket"],
+  [0, 1, "hello with the ticket"],
+  [1, 0, "welcome with secret A"],
+  [1, 2, "presence: online"],
+  [0, 1, "ping, which confirms secret A"],
+  [0, 0, "loses its network"],
+  [1, 2, "presence: disconnected"],
+  [0, 1, "POST resume with secret A"],
+  [1, 0, "a new ticket"],
+  [0, 1, "hello"],
+  [1, 0, "welcome with secret B"],
+  [1, 2, "presence: online"],
+]} />
+
+## hello and welcome
+
+Open a WebSocket at the `relayUrl` of the HTTP answer and send `hello` within 5 seconds:
+
+```json
+{"v":1,"op":"hello","ticket":"x6HFbyUUC0C0VEEFZuHjiTPFfldopJBiqn0mfdmvMoE"}
+```
+
+The relay answers with `welcome`. For a participant:
+
+```json
+{"v":1,"op":"welcome","session":"fNZr8KknjBHUva2s","id":"p1","generation":1,"epoch":1,"clockEpoch":"-_0m2yIm","at":40553.884,"resume":"fw6pb6JixXiY31VfQZH5K1V7CvrbNaQUg4sz5Htgg0U","status":"active","role":"participant"}
+```
+
+| Field | For | Meaning |
+| --- | --- | --- |
+| `session` | Both | The `sessionId` of the room |
+| `role` | Both | `host` or `participant` |
+| `id` | Both | Your member ID |
+| `status` | Both | The [state of the room](#the-state-of-the-room) |
+| `resume` | Both | A secret for the next [`resume`](#resume) |
+| `at` | Both | Relay time when this was sent. A first, rough reading of the clock. |
+| `clockEpoch` | Both | Names the time base of relay time. If it differs from the last one, forget every relay time you know. |
+| `generation` | Both | Goes up when another device becomes the host |
+| `epoch` | Both | Goes up when another relay process takes the room over |
+| `state` | Both | `{ revision, data }` of the public state. Missing if the host never set one. |
+| `collections` | Participant | Every [collection](/docs/protocol/frames/#collections) that this member may answer now. Missing if there is none. Any other one you knew has ended. |
+| `roster` | Host | Every participant as `{ member, state, groups }`. `state` is `online` or `disconnected`. `groups` is missing if there are none. |
+| `durability` | Host | What confirmed writes survive. `memory`: the loss of the host device. `disk`: also a restart of the relay. |
+| `checkpoint` | Host | `{ revision, generation, schema, savedAt }` of the last checkpoint. Get the data with [`load`](/docs/protocol/frames/#load). Missing if there is none. |
+
+If the relay refuses, it sends an [`error`](/docs/protocol/frames/#error) and closes. Anything but a valid `hello` as the first frame is refused too.
+
+| Code | Meaning at this point |
+| --- | --- |
+| `INVALID_CREDENTIAL` | The ticket was used, replaced or too old, or no `hello` came in time. Get another ticket. This is not final, although `retryable` is `false`. |
+| `FORBIDDEN` | The first frame was not `hello`, or a participant used the host's path |
+| `STALE_HOST`, `HOST_ACTIVE` | A takeover came too late: another device won, or the host came back |
+| `NOT_SAVED`, `INTERNAL` | The relay could not store the change, or is stopping. Try again. |
+
+## Resume
+
+Each `welcome` brings a new secret. Keep only the newest. When the connection is gone, post it to [`/v1/sessions/{id}/resume`](/docs/protocol/http/#resume) for a new ticket.
+
+The relay replaces secrets in two steps, so that a `welcome` that gets lost costs nothing:
+
+1. With `welcome` the relay knows two secrets: the one that led to this connection, and the new one.
+2. With the client's next frame, whatever it is, only the new one remains.
+
+So store the new secret first, and then send a frame at once. A `ping` is the natural choice. A client that never sends anything leaves the older secret valid.
+
+What resuming does:
+
+- **The newest connection wins.** If the old one still looks alive, it gets `REPLACED` and is closed. This is final for the old one. If it came back in turn, two programs with the same secret, such as two copies of a browser tab, would take the seat from each other forever.
+- **Messages are not repeated.** What was sent during the gap is gone. `welcome` has the public state, and the host can send the rest when it sees `presence`.
+- **A host has to say that it is ready.** Its `welcome` has the status `restoring`, even if the connection was gone for a moment only. See [`ready`](/docs/protocol/frames/#ready).
+
+A seat waits for its participant for 90 seconds after the connection is lost. While the room has no active host, that time does not run. When a host that was gone is ready again, everybody gets the full time. A room waits 15 minutes for its host.
+
+## Alive or not
+
+Both sides have to find out by themselves that the other one is gone. A phone that loses its network sends no goodbye.
+
+| Who checks | How | Gives up after |
+| --- | --- | --- |
+| Relay | WebSocket pings every 10 seconds, which libraries and browsers answer by themselves. Any frame counts too. | 30 seconds of silence |
+| Client | `ping` frames, since browsers and many libraries hide the other kind from the app | Your choice. The SDK sends one about every 2 seconds and gives up after 4 seconds without any frame. |
+
+```json
+{"v":1,"op":"ping","t1":1}
+```
+
+```json
+{"v":1,"op":"pong","t1":1,"t2":40554.148,"t3":40554.177}
+```
+
+`t1` is any number. The relay returns it as it is.
+
+A client that is cut off for silence, or for not reading what it is sent, gets no close frame. It sees code 1006. That is a lost connection, so it resumes.
+
+### Clock samples
+
+`pong` is also a reading of the relay's clock. `t2` is when the relay received the ping and `t3` when it answered, both in relay time. Let `t1` be your own clock when sending and `t4` when the answer arrives:
+
+```
+round trip = (t4 - t1) - (t3 - t2)
+offset     = ((t2 - t1) + (t3 - t4)) / 2
+relay time = own clock + offset
+```
+
+The offset is wrong by at most half the round trip, which happens if all the delay was in one direction. One slow answer spoils a sample, so the SDK takes the three samples with the shortest round trips out of the last 16 and uses the middle offset. It sends eight pings 60 milliseconds apart after each `welcome`, then continues at the normal pace.
+
+Throw away all samples if `clockEpoch` changes or if the device has slept, because many clocks stop during sleep.
+
+The relay does not use any of this. It measures each connection with its own pings, and tells the host the result with every input.
+
+## The state of the room
+
+| State | Meaning | `send` from participants |
+| --- | --- | --- |
+| `active` | A host is connected and ready | Passed on |
+| `restoring` | A host is connected and has not sent `ready`. Only the host sees this state. | `HOST_AWAY` |
+| `suspended` | No host, or one that took longer than 2 minutes to get ready. Participants see `suspended` for `restoring` too. | `HOST_AWAY` |
+
+Participants get the state with `welcome` and every change as `hostStatus`:
+
+```json
+{"v":1,"op":"hostStatus","status":"suspended"}
+```
+
+`active` can come twice in a row. Either way it means that the host may have missed what you sent before. Joining is refused while the room is not `active`. Answers to open collections are accepted all the time.
+
+The host gets `presence` for its participants:
+
+```json
+{"v":1,"op":"presence","member":"p1","state":"online"}
+```
+
+| State | Meaning |
+| --- | --- |
+| `online` | Connected. Can come twice in a row. The member then has a new connection and may have missed messages. |
+| `disconnected` | The connection is gone, and the seat waits |
+| `departed` | The seat is gone: the participant left, was removed or did not come back in time. The ID is not used again. |
+
+## The end of a connection
+
+When the relay ends a connection on purpose, it first sends an `error` frame without `requestId`, then closes with code 4000 and the error code as the reason.
+
+| Close code | Reason | Meaning | What to do |
+| --- | --- | --- | --- |
+| 4000 | `CLOSED` | The host ended the room, or the relay stopped and kept nothing | Stop |
+| 4000 | `EXPIRED` | The host did not come back in time | Stop |
+| 4000 | `KICKED` | The host removed this participant | Stop |
+| 4000 | `REPLACED` | The same member connected again elsewhere | Stop |
+| 4000 | `STALE_HOST` | Another device is the host now | Stop |
+| 4000 | `LIMIT_REACHED` | An allowance of the application on the managed service is used up | Stop |
+| 1000 | Empty | Your `leave` or `close` was carried out | Done |
+| 1009 | Any | You sent a frame over the [limit](/docs/protocol/limits/). There is no `error` frame, as the relay did not read it. | Resume, and do not send it again |
+| 1012 | Empty | The relay process stops or gives up the room, which continues | Resume |
+| 1013 | `FULL` | Too many connections are waiting to say `hello`. Not about the room. | Try again |
+| Any other | | The connection was lost | Resume |
+
+Only the codes in this table end a membership. An `error` about a message you sent, such as `RATE_LIMITED` or `TOO_LARGE`, leaves the connection open, whatever its `retryable` says.
+
+## Saying goodbye
+
+A participant that only closes its socket looks like one with bad Wi-Fi. Its seat stays taken for 90 seconds, and a room without its host goes on for 15 minutes. To give up the seat, a participant sends `leave`. To end the room, the host sends `close`.
+
+<Sequence label="Leaving while the connection fails" actors={["Participant", "Relay"]} steps={[
+  [0, 1, "leave, requestId r7"],
+  [0, 0, "the connection is lost, no answer"],
+  [0, 1, "POST resume, then hello"],
+  [1, 0, "welcome"],
+  [0, 1, "leave, requestId r8"],
+  [1, 0, "ack for r8, then close code 1000"],
+]} />
+
+A lost connection confirms nothing, and neither does close code 1012: the relay may have stopped before it read the frame. So keep the connection open until one of these arrives, and otherwise resume and send the request again. Repeating it does no harm.
+
+- An `ack` with your `requestId`.
+- A final reason from the table above, such as `CLOSED` or `KICKED`.
+- A final refusal to resume. `EXPIRED` means that the room has ended, `INVALID_CREDENTIAL` that the seat is gone.
+
+`leave` and `close` are never refused by the rate limit. The SDK repeats them for up to 60 seconds. After that the seat or room ends when its time runs out.

@@ -1,5 +1,6 @@
 // Type checks the code in the documentation against the built packages.
 // A `ts` or `tsx` block with a title is a file. Blocks with the same title on a page belong to one file, in order.
+// Usage: node scripts/check-snippets.mjs [folder]
 // Blocks without a title are fragments and are not checked. `nocheck` in the fence skips a titled one.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -7,11 +8,13 @@ import { dirname, join } from "node:path";
 
 const root = new URL("..", import.meta.url).pathname;
 const content = join(root, "src/content/docs");
-const out = join(root, ".snippets");
+/** Only pages whose path starts with this, for instance `docs/guides`. */
+const only = process.argv[2] ?? "";
+const out = join(root, ".snippets", only.replaceAll("/", "-") || "all");
 rmSync(out, { recursive: true, force: true });
 
 let count = 0;
-for (const page of readdirSync(content, { recursive: true }).filter((file) => /\.mdx?$/.test(file))) {
+for (const page of readdirSync(content, { recursive: true }).filter((file) => /\.mdx?$/.test(file) && file.startsWith(only))) {
   const files = new Map();
   for (const [, indent, meta, body] of readFileSync(join(content, page), "utf8").matchAll(/^([ \t]*)```(tsx?\b[^\n]*)\n([\s\S]*?)^\1```/gm)) {
     const title = /title="([^"]+\.tsx?)"/.exec(meta)?.[1];
@@ -34,7 +37,8 @@ writeFileSync(join(out, "tsconfig.json"), JSON.stringify({
   },
   include: ["**/*"],
 }));
-const { status } = spawnSync("tsc", ["-p", out], { stdio: "inherit" });
-console.log(`${count} code files checked`);
+const { status, error } = spawnSync(join(root, "node_modules/.bin/tsc"), ["-p", out], { stdio: "inherit" });
+if (error) throw error;
+console.log(status === 0 ? `${count} code files checked` : `Errors in the ${count} code files. They are in ${out}`);
 if (status === 0) rmSync(out, { recursive: true, force: true });
 process.exitCode = status ?? 1;

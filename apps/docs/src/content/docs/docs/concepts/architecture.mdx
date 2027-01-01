@@ -1,0 +1,204 @@
+---
+title: How it works
+description: The parts of a ConnKit app, how a device gets connected, and why one device decides everything.
+---
+
+import Sequence from "../../../../components/Sequence.astro";
+
+ConnKit connects devices and the apps on them. One app opens a room and becomes its host. Other apps and devices join it with a code. A relay between them carries messages, keeps shared state and brings devices back after an outage. This page explains who does what.
+
+## The three parts
+
+| Part | What it is | What it does |
+| --- | --- | --- |
+| Host | The app that opened the room, for example on a laptop at a projector, or a program without a screen | Holds the logic, decides what is valid and what everyone sees |
+| Participants | Every other app or device in the room, such as phones, screens and sensors | Send input to the host and use what it publishes |
+| Relay | A server that is the same for every app | Creates codes, admits devices, passes on messages, stores what the host saves, counts poll answers |
+
+There is no server code to write, because the host does what a server would do. In a browser, an app can be as little as two static pages, one for the host and one for participants. It is the opposite of a library like Socket.IO, where you write the server and both ends of each message.
+
+The relay knows nothing about your app. It checks the envelope of a message and its size, not what is in it. The exception is a [poll](/docs/concepts/collections/), where you ask the relay to count.
+
+Devices never connect to each other directly. ConnKit does not use WebRTC, and participants cannot send to each other. They send to the host, which sends on what it wants to.
+
+## Where your app can run
+
+There is one SDK today, in TypeScript, for browsers. It also runs in Node.js 24 or later, as host or participant. Anything else can take part by speaking the [open protocol](/docs/protocol/overview/), which needs only HTTP, WebSocket and JSON.
+
+| | In a browser | In Node.js |
+| --- | --- | --- |
+| Address of the relay | The origin that served the page, unless you set `endpoint` | Set `endpoint` |
+| Coming back after a restart of the app | The SDK remembers the room in `sessionStorage` | Pass a `store` |
+| Typical use | Remote controls, shared screens, games | A host without a screen, a sensor, a bridge to another system |
+
+:::note[Planned]
+Bindings for other platforms are planned. See the [roadmap](/docs/project/roadmap/).
+:::
+
+## An app in two pages
+
+Here is a slide remote for the browser. Both pages share this file:
+
+```ts title="app.ts"
+import { createClient } from "@connkit/sdk";
+
+interface Slides {
+  input: { turn: { by: 1 | -1 } }; // Participants to host
+  output: { refused: string }; // Host to participants
+  state: { slide: number }; // Public. Everyone has the latest one.
+}
+export const app = createClient<Slides>({ appId: "slides" });
+```
+
+The page on the projector is the host:
+
+```ts title="host.ts"
+import { app } from "./app";
+
+const LAST = 20;
+let slide = 1;
+
+const room = await app.host();
+room.on("turn", (player, { by }) => {
+  const next = slide + by;
+  if (next < 1 || next > LAST) return void player.send("refused", "There is no such slide.");
+  slide = next;
+  document.body.textContent = `Slide ${slide}`;
+  void room.setState({ slide });
+});
+await room.setState({ slide });
+console.log("Join with", room.code);
+```
+
+The page on the phone is a participant:
+
+```ts title="remote.ts"
+import { app } from "./app";
+
+const code = new URLSearchParams(location.search).get("code") ?? prompt("Code?") ?? "";
+const player = await app.join(code);
+
+const show = (slide = 1) => void (document.title = `Slide ${slide}`);
+player.onState(({ slide }) => show(slide));
+show(player.state?.slide); // onState reports changes only, not what was there on joining.
+
+document.querySelector("#next")!.addEventListener("click", () => player.send("turn", { by: 1 }));
+```
+
+## The same without a web page
+
+Nothing above depends on a page. This Node.js program joins a room as a participant and reports a temperature every ten seconds. The host can be a dashboard in a browser, or another program:
+
+```ts title="sensor.ts"
+import { createClient } from "@connkit/sdk";
+
+interface Climate {
+  input: { reading: { celsius: number } };
+  output: object;
+}
+declare function readSensor(): Promise<number>;
+
+const app = createClient<Climate>({ appId: "climate", endpoint: "http://192.168.1.5:4000" });
+const sensor = await app.join("GREENHOUSE");
+
+sensor.onClose((error) => console.error("The room is over:", error.message));
+setInterval(async () => {
+  const celsius = await readSensor();
+  const result = sensor.send("reading", { celsius });
+  if (result !== "SENT") console.warn("Skipped a reading:", result);
+}, 10_000);
+```
+
+If the program is restarted, it joins as a new participant. To keep its seat it needs a [store](/docs/concepts/reconnection/#a-store-of-your-own).
+
+`input`, `output` and `state` are three ways for data to travel. [Messages](/docs/concepts/messages/) and [State and checkpoints](/docs/concepts/state/) explain when to use which.
+
+## The life of a connection
+
+Every connection starts with an HTTP request. It tells the relay which room the device wants and returns a ticket, a secret that works once within 30 seconds. The device then opens a WebSocket and shows the ticket in its first frame, `hello`. The relay answers with `welcome`, which holds all that the device has to know: its ID, the public state, open polls and, for the host, who is in the room.
+
+<Sequence
+  label="A host opens a room and a participant joins"
+  actors={["Host", "Relay", "Participant"]}
+  steps={[
+    [0, 1, "HTTP: create a room"],
+    [1, 0, "code and ticket"],
+    [0, 1, "WebSocket: hello with the ticket"],
+    [1, 0, "welcome: the room is active"],
+    [2, 1, "HTTP: join with the code"],
+    [1, 2, "session ID and ticket"],
+    [2, 1, "WebSocket: hello with the ticket"],
+    [1, 2, "welcome: ID, state, open polls"],
+    [1, 0, "presence: p1 online"],
+    [2, 1, "send turn"],
+    [1, 0, "message from p1"],
+    [0, 1, "state: slide 2"],
+    [1, 2, "state: slide 2"],
+  ]}
+/>
+
+`app.host()` and `app.join()` do all of this and resolve after the `welcome`.
+
+After that the WebSocket stays open. If it breaks, the SDK asks for a new ticket over HTTP, this time with a secret from the last `welcome`, and opens another WebSocket. Your room object, its listeners and the participant's ID stay the same. See [Reconnection](/docs/concepts/reconnection/).
+
+There is no fallback to HTTP polling. A network that blocks WebSockets cannot use ConnKit.
+
+## Why the host decides
+
+When several devices act at once, something has to put their actions in order and decide what they mean. In ConnKit that is the host:
+
+- **There is one truth.** Nothing has to be merged. What the host has accepted has happened.
+- **You write the logic once.** It runs in one place, which you can debug like any other app.
+- **Secrets stay on one device.** Participants get only what the host sends them.
+
+This has a price:
+
+- **Every action makes a round trip.** Input goes to the relay, to the host and back. Show a press on the phone at once, and treat the host's answer as the result.
+- **While the host is away the app stands still.** Participants stay connected and wait. The host can come back, or [another device can take over](/docs/guides/take-over-a-room/). No participant is promoted by itself.
+- **The host is trusted.** A dishonest host can cheat, and ConnKit does not prevent that. Participants are not trusted. See [Hosts and participants](/docs/concepts/hosts-and-participants/#trust).
+
+ConnKit is not a physics or rollback engine, a voice or video transport, or a database. Rooms are temporary, and everything in them is deleted when they end.
+
+## What runs where
+
+| Concern | Where it happens |
+| --- | --- |
+| Rules, scores, validation of input | Host, your code |
+| What a device shows or does | That device, your code |
+| Codes, seats, identity, presence | Relay |
+| Order of inputs, and the time they arrived | Relay |
+| Counting poll answers, storing written answers | Relay |
+| Public state and checkpoints | Written by the host, kept by the relay |
+| Retrying, reconnecting, clock synchronization | SDK, on every device |
+
+The relay reads messages in order to route them. They are encrypted between a device and the relay if the relay is reached over HTTPS, not from end to end.
+
+## Packages
+
+The code is in layers. An app touches only the first two.
+
+| Package | Contents | Who uses it |
+| --- | --- | --- |
+| `@connkit/sdk` | Client for hosts and participants, in browsers and Node.js. No framework needed. | You |
+| `@connkit/react` | Hooks on top of the SDK | You, in a React web app |
+| `@connkit/server` | The `connkit` command: a relay and a static file server in one process | Whoever [runs a relay](/docs/self-hosting/relay/) |
+| `@connkit/protocol` | Frames, limits and error codes, with fixtures for other languages | Authors of [other clients](/docs/protocol/write-a-client/) |
+| `@connkit/core` | Rooms, tickets, collections and recovery, without any network code | The relay, internally |
+| `@connkit/transport` | HTTP and WebSocket handling | The relay, internally |
+| `@connkit/store-sqlite` | Keeps rooms in a file | The relay, internally |
+
+Nothing is on npm yet. [Installation](/docs/installation/) explains how to use the packages from the repository.
+
+## Which relay an app uses
+
+Set `endpoint` to the address of the relay. In a browser you can leave it out if the relay also served the page. The `connkit` command does both, which is why the slide remote above has no address.
+
+The `connkit` command does not allow browser pages from other origins to use it. Programs outside a browser have no such restriction.
+
+The [managed service](/docs/managed-service/) speaks the same protocol. To use it, your app sets `endpoint` and the ID of an app there. The rest of your code stays the same.
+
+## Next steps
+
+- [Rooms](/docs/concepts/rooms/) explains codes, seats and how a room ends.
+- [Hosts and participants](/docs/concepts/hosts-and-participants/) explains what each side may do.
+- [Build a remote control](/docs/tutorials/remote-control/) turns the example above into a working app.
