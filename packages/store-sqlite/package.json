@@ -2,6 +2,7 @@
   "name": "@connkit/store-sqlite",
   "version": "0.0.0",
   "private": true,
+  "license": "AGPL-3.0-only",
   "description": "Keeps rooms in one SQLite file. Internal: bundled into @connkit/server",
   "type": "module",
   "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },

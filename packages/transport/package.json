@@ -2,6 +2,7 @@
   "name": "@connkit/transport",
   "version": "0.0.0",
   "private": true,
+  "license": "AGPL-3.0-only",
   "description": "HTTP and WebSocket side of a relay process. Internal: bundled into @connkit/server",
   "type": "module",
   "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },

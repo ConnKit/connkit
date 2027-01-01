@@ -27,3 +27,5 @@ It runs in browsers, and in Node 24 or later with `endpoint` set to the address 
 - [Installation](https://connkit.dev/docs/installation/), also while the package is not on npm
 - [Reference](https://connkit.dev/docs/reference/client/)
 - [Handle disconnects](https://connkit.dev/docs/guides/handle-disconnects/)
+
+Copyright 2026 Matthew McCaskill. Licensed under [Apache-2.0](LICENSE).

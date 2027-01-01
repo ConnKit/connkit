@@ -151,7 +151,8 @@ Pilot one test event behind a per-session transport flag. Compare final totals, 
 ## Decisions to revisit
 
 - Before implementation, select repository location. Transport was [confirmed in M0](decisions/0001-transport.md).
-- Before publishing, verify control of the npm organization, choose a domain and select an open-source license.
+- Before publishing, verify control of the npm organization.
+- The relay is under AGPL-3.0-only and everything else under Apache-2.0. Decided on 2027-01-01, for now. Before code from others goes into the relay, a contributor agreement has to allow its use in the managed service.
 - Before private beta, validate recovery credential UX, data retention, threat model and practical limits.
 - Before audience launch, decide whether universal join routing or multiple regions are justified by pilots.
 - There will be bindings for platforms other than the web, and applications without any web page. Decided on 2027-01-01. Which platforms come first, and in which milestone, is open.

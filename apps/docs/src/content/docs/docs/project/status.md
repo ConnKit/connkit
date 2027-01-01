@@ -14,9 +14,7 @@ ConnKit is in early development. Phone testing has covered a few recovery checks
 | Relay, the `connkit` command | Works, with rooms in memory or in a file. Not on npm either. |
 | Protocol version 1 | Written down and covered by [fixtures](/docs/protocol/overview/#fixtures). Not frozen before the first release. |
 | Managed service | [Private beta](/docs/managed-service/). Sign-up is not open. |
-| Licence | Not chosen yet |
-
-Without a licence, the code is public but you have no general permission to use it in your own products. Ask in the repository if that matters to you now.
+| [Licence](/docs/project/licence/) | Apache-2.0 for the SDK, the React bindings and the protocol. AGPL-3.0 for the relay. |
 
 ## What works
 
@@ -58,6 +56,6 @@ The [real device checklist](https://github.com/ConnKit/connkit/blob/main/docs/re
 
 ## Should you use it?
 
-For trying out an idea, yes. For an event, rehearse with the same devices and the same network first, and keep a way to go on without it. For a product, wait for a release and a licence.
+For trying out an idea, yes. For an event, rehearse with the same devices and the same network first, and keep a way to go on without it. For a product, wait for a release.
 
 [Roadmap](/docs/project/roadmap/) shows what comes next.

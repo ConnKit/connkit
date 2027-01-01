@@ -9,3 +9,5 @@ Use the protocol directly to connect a program for which there is no SDK:
 - [Frames](https://connkit.dev/docs/protocol/frames/) and [HTTP](https://connkit.dev/docs/protocol/http/)
 
 The fixtures are normative where they cover a case. `tests/conformance/fixtures.py` in the repository checks them without this package.
+
+Copyright 2026 Matthew McCaskill. Licensed under [Apache-2.0](LICENSE).

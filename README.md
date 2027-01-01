@@ -5,7 +5,7 @@ ConnKit connects devices. One app opens a room and runs the application logic. P
 **[Documentation](https://connkit.dev/docs/)** · **[Quickstart](https://connkit.dev/docs/quickstart/)** · **[Live examples](https://connkit.dev/docs/examples/)** · **[Roadmap](https://connkit.dev/docs/project/roadmap/)**
 
 > [!NOTE]
-> ConnKit is in early development. It is not on npm yet, has no licence yet, and runs from this repository. Phone testing has covered a few recovery checks with Chrome on one iPhone. Android and load testing are still open. See [project status](https://connkit.dev/docs/project/status/).
+> ConnKit is in early development. It is not on npm yet and runs from this repository. Phone testing has covered a few recovery checks with Chrome on one iPhone. Android and load testing are still open. See [project status](https://connkit.dev/docs/project/status/).
 
 ## Try the buzzer
 
@@ -67,7 +67,7 @@ The SDK is for browsers and also runs in Node. Other programs can speak the [pro
 
 | Command | Purpose |
 | --- | --- |
-| `pnpm check` | Check for private infrastructure references, then build, type check and test everything, including the protocol fixtures from Python 3. |
+| `pnpm check` | Check for private infrastructure references and the licences of the packages, then build, type check and test everything, including the protocol fixtures from Python 3. |
 | `pnpm test:browser` | Play the examples in Chromium, with lost connections. First run `pnpm --filter @connkit/e2e exec playwright install chromium-headless-shell`. |
 | `pnpm --filter @connkit/docs dev` | Serve the documentation at `http://localhost:4321/docs/` |
 | `pnpm test:packages` | Install the packed packages in an empty folder and use them |
@@ -96,3 +96,12 @@ The documentation describes what ConnKit does today. These files hold the reason
 - [Real device checklist](docs/real-device-checklist.md) lists what has to be tried on physical phones.
 - [Implementation plan](docs/implementation-plan.md) defines milestones and release criteria.
 - [Transport decision](docs/decisions/0001-transport.md) records why the relay uses `ws`, with a [reproducible comparison](prototypes/m0/README.md).
+
+## Licence
+
+Copyright 2026 Matthew McCaskill.
+
+- **The relay** is under the [GNU Affero General Public License 3.0](apps/local/LICENSE) (`AGPL-3.0-only`): `apps/local`, `packages/core`, `packages/transport` and `packages/store-sqlite`.
+- **Everything else** is under the [Apache License 2.0](LICENSE), including the SDK, the React bindings, the protocol and the examples.
+
+Work of others in `.claude/skills` keeps its own licence. What all this means for your app is in the [documentation](https://connkit.dev/docs/project/licence/). Before you contribute code, read [CONTRIBUTING.md](CONTRIBUTING.md).

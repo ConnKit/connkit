@@ -7,5 +7,6 @@ await rm("dist", { recursive: true, force: true });
 await build({
   entryPoints: ["src/cli.ts"], outdir: "dist", splitting: true, bundle: true, format: "esm", platform: "node", target: "node24",
   external: ["ws", "uqr"],
+  banner: { js: "// Copyright 2026 Matthew McCaskill. SPDX-License-Identifier: AGPL-3.0-only" },
 });
 await chmod("dist/cli.js", 0o755);
