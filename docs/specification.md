@@ -19,6 +19,7 @@ The initial workload is dozens of people in one venue. A separate audience profi
 | Managed apps, ephemeral custom codes, reservations, metering, optional sandbox | M4 |
 | Multiple nodes, recovery and commercial service | M5–M6 |
 | [Audience collections](audience.md), pull-based results and optional gateways | M3 prototype, M7 scale |
+| Binary frames, HTTP polling, raw TCP | M8 |
 
 All numerical defaults below are proposed test inputs. Public limits and reliability commitments require measurements.
 
