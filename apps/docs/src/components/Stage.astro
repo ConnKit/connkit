@@ -39,10 +39,12 @@ screen.onState(show);`],
 
 room.on("toggle", async (device, item) => {
   done[item] = !done[item];
+  render(done);
   await room.setState({ done });
 });`],
       ["device.ts", `const list = await app.join(code);
 
+if (list.state) render(list.state.done);
 list.onState(({ done }) => render(done));
 box.onchange = () => list.send("toggle", item);`],
     ],
@@ -82,21 +84,21 @@ const items = ["Projector", "Name tags", "Coffee"];
         </svg>
         <div class="wrap devices">
           {id === "remote" && <>
-            <div class="device wide"><p class="name">TV</p><output class="level" data-level>4</output><div class="bars" data-bars>{Array.from({ length: 10 }, (_, n) => <i class={n < 4 ? "on" : ""} />)}</div></div>
-            <div class="device phone"><p class="name">Phone</p><p>Volume</p><div class="pair"><button data-step="-1" aria-label="Softer">−</button><button data-step="1" aria-label="Louder">+</button></div></div>
+            <div class="device wide" role="group" aria-label="TV"><p class="name" aria-hidden="true">TV</p><p class="screen level" data-level>4</p><div class="bars" data-bars>{Array.from({ length: 10 }, (_, n) => <i class={n < 4 ? "on" : ""} />)}</div></div>
+            <div class="device phone" role="group" aria-label="Phone"><p class="name" aria-hidden="true">Phone</p><p>Volume</p><div class="pair"><button data-step="-1" aria-label="Softer">−</button><button data-step="1" aria-label="Louder">+</button></div></div>
           </>}
           {id === "screens" && <>
-            <div class="device wide"><p class="name">Control page</p><fieldset><legend>Show on every screen</legend>{["Breakfast", "Lunch", "Dinner"].map((menu, n) => <label><input type="radio" name="menu" value={menu} checked={n === 0} /> {menu}</label>)}</fieldset><button data-plug>Plug in another screen</button></div>
-            <div class="device sign"><p class="name">Window</p><output data-sign>Breakfast</output></div>
-            <div class="device sign"><p class="name">Counter</p><output data-sign>Breakfast</output></div>
-            <div class="device sign" data-late hidden><p class="name">Just joined</p><output data-sign>Breakfast</output></div>
+            <div class="device wide" role="group" aria-label="Control page"><p class="name" aria-hidden="true">Control page</p><fieldset><legend>Show on every screen</legend>{["Breakfast", "Lunch", "Dinner"].map((menu, n) => <label><input type="radio" name="menu" value={menu} checked={n === 0} /> {menu}</label>)}</fieldset><button data-plug>Plug in another screen</button></div>
+            <div class="device sign" role="group" aria-label="Window"><p class="name" aria-hidden="true">Window</p><p class="screen" data-sign>Breakfast</p></div>
+            <div class="device sign" role="group" aria-label="Counter"><p class="name" aria-hidden="true">Counter</p><p class="screen" data-sign>Breakfast</p></div>
+            <div class="device sign" data-late hidden role="group" aria-label="Just joined"><p class="name" aria-hidden="true">Just joined</p><p class="screen" data-sign>Breakfast</p></div>
           </>}
           {id === "list" && ["Laptop", "Phone", "Tablet"].map((name, n) => (
-            <div class:list={["device", n === 0 ? "wide" : n === 1 ? "phone" : "sign"]}><p class="name">{name}</p><div class="items">{items.map((item, k) => <label><input type="checkbox" data-item={k} /> {item}</label>)}</div></div>
+            <div class:list={["device", n === 0 ? "wide" : n === 1 ? "phone" : "sign"]} role="group" aria-label={name}><p class="name" aria-hidden="true">{name}</p><div class="items">{items.map((item, k) => <label><input type="checkbox" data-item={k} /> {item}</label>)}</div></div>
           ))}
           {id === "event" && <>
-            <div class="device wide"><p class="name">Main screen</p><output data-verdict>Round open</output><button data-round>Open a new round</button></div>
-            {["Ada", "Ben", "Cleo"].map((name) => <div class="device phone"><p class="name">{name}</p><button class="buzz" data-buzz={name}>Buzz</button><output data-result={name}></output></div>)}
+            <div class="device wide" role="group" aria-label="Main screen"><p class="name" aria-hidden="true">Main screen</p><p class="screen" data-verdict>Round open</p><button data-round>Open a new round</button></div>
+            {["Ada", "Ben", "Cleo"].map((name) => <div class="device phone" role="group" aria-label={name}><p class="name" aria-hidden="true">{name}</p><button class="buzz" data-buzz={name}>Buzz</button><p class="screen" data-result={name}></p></div>)}
           </>}
         </div>
       </div>
@@ -105,6 +107,7 @@ const items = ["Projector", "Name tags", "Coffee"];
       </div>
     </div>
   ))}
+  <p class="sr-only" role="status" data-status></p>
   <p class="wrap note">The devices above are simulated on this page. To connect real ones, <a href="https://examples.connkit.dev/">open a live example</a> and scan its code.</p>
 </section>
 
@@ -125,11 +128,16 @@ const items = ["Projector", "Name tags", "Coffee"];
   }
   tabs.forEach((tab, i) => {
     tab.addEventListener("click", () => select(i));
-    tab.addEventListener("keydown", ({ key }) => {
-      const next = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[key];
-      if (next !== undefined) select((next + tabs.length) % tabs.length, true);
+    tab.addEventListener("keydown", (event) => {
+      const next = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[event.key];
+      if (next === undefined) return;
+      event.preventDefault();
+      select((next + tabs.length) % tabs.length, true);
     });
   });
+
+  /** What happened on the other devices, for people who cannot see them. */
+  const say = (text: string) => void (one("[data-status]").textContent = text);
 
   const still = matchMedia("(prefers-reduced-motion: reduce)");
   /** Shows a message on its way along the cord, then lets it arrive. */
@@ -148,19 +156,23 @@ const items = ["Projector", "Name tags", "Coffee"];
     level = Math.min(10, Math.max(0, level + Number(button.dataset.step)));
     one("[data-level]").textContent = String(level);
     [...one("[data-bars]").children].forEach((bar, i) => bar.classList.toggle("on", i < level));
+    say(`The TV is at volume ${level}`);
   });
 
   for (const input of all<HTMLInputElement>("input[name=menu]")) input.onchange = () => carry(input, false, () => {
     for (const sign of all("[data-sign]")) sign.textContent = input.value;
+    say(`Every screen shows ${input.value}`);
   });
   one<HTMLButtonElement>("[data-plug]").onclick = ({ currentTarget }) => {
     const late = one("[data-late]");
     late.hidden = !late.hidden;
     (currentTarget as HTMLElement).textContent = late.hidden ? "Plug in another screen" : "Unplug that screen";
+    say(late.hidden ? "The screen is gone" : `The new screen shows ${late.querySelector("[data-sign]")!.textContent}`);
   };
 
   for (const box of all<HTMLInputElement>("[data-item]")) box.onchange = () => carry(box, false, () => {
     for (const other of all<HTMLInputElement>(`[data-item="${box.dataset.item}"]`)) other.checked = box.checked;
+    say(`${box.parentElement!.textContent!.trim()} is ${box.checked ? "checked" : "unchecked"} on every device`);
   });
 
   let open = true;
@@ -171,7 +183,8 @@ const items = ["Projector", "Name tags", "Coffee"];
     carry(button, true, () => {
       one("[data-verdict]").textContent = `${button.dataset.buzz} was first`;
       for (const result of all("[data-result]")) result.textContent = result.dataset.result === button.dataset.buzz ? "You won!" : "Too late";
-      for (const other of buzzers) other.disabled = true;
+      for (const other of buzzers) other.setAttribute("aria-disabled", "true");
+      say(`${button.dataset.buzz} was first`);
     });
   };
   one<HTMLButtonElement>("[data-round]").onclick = (event) => {
@@ -179,7 +192,8 @@ const items = ["Projector", "Name tags", "Coffee"];
       open = true;
       one("[data-verdict]").textContent = "Round open";
       for (const result of all("[data-result]")) result.textContent = "";
-      for (const button of buzzers) button.disabled = false;
+      for (const button of buzzers) button.removeAttribute("aria-disabled");
+      say("Round open");
     });
   };
 </script>
@@ -204,20 +218,20 @@ const items = ["Projector", "Name tags", "Coffee"];
   .phone .name { left: 0; right: 0; top: 0.9rem; }
   .sign { flex: 0 1 15rem; min-height: 11rem; border-radius: 6px; }
   [hidden] { display: none !important; }
-  .device output { font: 800 1.9rem/1.1 var(--font-display); font-stretch: 108%; }
-  .phone output { font-size: 1.15rem; min-height: 1.3em; }
+  .device .screen { font: 800 1.9rem/1.1 var(--font-display); font-stretch: 108%; }
+  .phone .screen { font-size: 1.15rem; min-height: 1.3em; }
   .device .level { font-size: 4.5rem; }
   .bars { display: flex; gap: 5px; }
   .bars i { flex: 1; height: 1.5rem; background: #e5dff0; border-radius: 2px; }
   .bars .on { background: var(--cord); }
   .device button { font: 700 1rem var(--font-body); color: var(--ink); background: var(--peach); border: 2px solid var(--ink); border-radius: 8px; padding: 0.6rem; cursor: pointer; }
-  .device button:hover:enabled { background: #ffd0a6; }
-  .device button:active:enabled { background: var(--cord); }
-  .device button:disabled { background: #eee9f4; color: #665779; border-color: #94889f; cursor: default; }
+  .device button:hover:not([aria-disabled]) { background: #ffd0a6; }
+  .device button:active:not([aria-disabled]) { background: var(--cord); }
+  .device button[aria-disabled] { background: #eee9f4; color: #665779; border-color: #94889f; cursor: default; }
   .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; }
   .device .pair button { font-size: 1.9rem; line-height: 1; padding-block: 1rem; }
   .device .buzz { aspect-ratio: 1; border-radius: 50%; width: 7rem; align-self: center; font-size: 1.25rem; background: var(--cord); }
-  .device .buzz:hover:enabled { background: #ff954a; }
+  .device .buzz:hover:not([aria-disabled]) { background: #ff954a; }
   fieldset { border: 0; padding: 0; margin: 0; display: grid; gap: 0.15rem; }
   legend { padding: 0; margin-bottom: 0.3rem; font-weight: 700; }
   label { display: flex; align-items: center; gap: 0.6rem; min-height: 1.9rem; cursor: pointer; text-align: left; }
@@ -238,7 +252,7 @@ const items = ["Projector", "Name tags", "Coffee"];
     .wide { flex-basis: 100%; min-height: 11rem; }
     .phone { flex: 0 1 9rem; min-height: 13rem; }
     .sign { flex: 1 1 9rem; min-height: 8rem; }
-    .device output { font-size: 1.5rem; }
+    .device .screen { font-size: 1.5rem; }
   }
   @media (max-width: 36rem) {
     .tabs { display: grid; grid-template-columns: 1fr 1fr; }
@@ -246,6 +260,6 @@ const items = ["Projector", "Name tags", "Coffee"];
     [data-scene="event"] .devices { gap: 0.6rem; }
     [data-scene="event"] .phone { flex: 1 1 0; min-width: 0; padding-inline: 0.4rem; min-height: 11rem; border-radius: 18px; }
     .device .buzz { width: 100%; max-width: 5.5rem; font-size: 1.05rem; }
-    .phone output { font-size: 0.95rem; }
+    .phone .screen { font-size: 0.95rem; }
   }
 </style>

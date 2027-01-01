@@ -7,7 +7,7 @@ Build your static files with the host page at `dist/index.html` and the page for
 
 ```sh
 pnpm build
-node apps/local/dist/cli.js serve ./dist --lan --port 4000
+node apps/local/dist/cli.js serve /path/to/your-app/dist --lan --port 4000
 ```
 
 Leave out `--lan` to accept connections from this computer only.
