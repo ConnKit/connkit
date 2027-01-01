@@ -397,7 +397,7 @@ Every `ConnKitError` has `retryable`. If it is `true`, the same call can work la
 3. Close the host page, ask for help, and open the page again. Use the browser's command to reopen a closed tab. It normally restores the session storage that `resumeHost` needs, which a new tab does not have.
 4. Stop the relay and start it again with `--data`.
 
-ConnKit's own reconnection has been tested in simulation and in desktop Chromium, not yet on real phones.
+Reconnection has been tested in simulation and desktop Chromium. After a relay node failure in the managed service, Chrome on one iPhone reconnected as the same participant both while open and after the phone was locked for a minute. Android and other phone scenarios remain open. See [project status](/docs/project/status/).
 
 ## Next steps
 

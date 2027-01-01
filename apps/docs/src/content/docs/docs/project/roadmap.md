@@ -28,7 +28,7 @@ The part on the side of the client is there already:
 - `join` waits up to 30 seconds for a relay that restarts, without taking two seats.
 - A room can end or be left while the relay restarts, and the SDK repeats the request until it is confirmed.
 
-In two tests on the managed service's staging environment, every room resumed after a relay was stopped. More failure scenarios, real phones and larger loads still need testing. See the [M5 results](https://github.com/ConnKit/connkit/blob/main/docs/results/m5.md).
+Every room resumed in nine managed service staging runs covering three kinds of relay node failure. The results also cover version changes and three recovery checks with Chrome on one iPhone. Android, the remaining real device checks, more phones during upgrades and many rooms at once still need testing. See the [M5 results](https://github.com/ConnKit/connkit/blob/main/docs/results/m5.md).
 
 ## Planned
 

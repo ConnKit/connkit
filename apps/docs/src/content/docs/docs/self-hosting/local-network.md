@@ -12,7 +12,7 @@ connkit serve dist --lan --data rooms.db
 `connkit` stands for the command from [Run a relay](/docs/self-hosting/relay/#get-the-command). To try this with an example from the repository, run `pnpm cards --lan --data rooms.db`.
 
 :::note
-ConnKit has been tested in simulation and in desktop Chromium, not yet on real phones. Try your app with the phones and the router you will use.
+Local-network tests have used simulation and desktop Chromium. The phone recovery checks with Chrome on one iPhone used the managed service. Local-network checks on physical phones are still open. Try your app with the phones and the router you will use.
 :::
 
 ## Before an event
