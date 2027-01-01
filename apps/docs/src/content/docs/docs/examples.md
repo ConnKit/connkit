@@ -12,6 +12,8 @@ Open one on a big screen, then scan its code with a phone to join. A second brow
 | [Suggestions](https://suggestions.examples.connkit.dev/) | The audience writes, the host reads and shows one answer | [Written answers in pages](#suggestions) |
 | [Cards](https://cards.examples.connkit.dev/) | A card game with hidden hands that a second host can take over | [Private messages, checkpoints, React](#cards) |
 
+The live examples are published from the ConnKit repository on each push to `main`. Each build uses the SDK from the same commit.
+
 They run on a small shared plan: a room holds at most 10 players and ends after 30 minutes. If a room cannot be opened, try again later.
 
 Each example is a web app of two static pages without server code, one for the host and one for participants. ConnKit itself is not limited to web pages. [Use it in Node.js](/docs/installation/#use-it-in-nodejs) has a small host without one. For apps that are not games, the tutorials build a [remote control](/docs/tutorials/remote-control/), [screens in sync](/docs/tutorials/screens-in-sync/) and a [shared list](/docs/tutorials/shared-list/).

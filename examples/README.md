@@ -11,4 +11,4 @@ Web apps of two static pages each, without server code. [Play them](https://conn
 
 Add `--lan` to let phones on the same network join.
 
-`<meta name="connkit-endpoint">` and `<meta name="connkit-app">` in a page name another relay and application. [ConnKit/examples](https://github.com/ConnKit/examples) publishes the examples that way.
+`<meta name="connkit-endpoint">` and `<meta name="connkit-app">` in a page name another relay and application. [`apps/examples`](../apps/examples) builds and publishes the [live examples](https://examples.connkit.dev/) with the SDK from the same commit on `main`.

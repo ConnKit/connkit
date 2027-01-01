@@ -81,6 +81,7 @@ The SDK is for browsers and also runs in Node. Other programs can speak the [pro
 | [`packages/sdk`](packages/sdk) | The SDK, for hosts and participants |
 | [`packages/react`](packages/react) | React bindings |
 | [`apps/local`](apps/local) | The `connkit` command: relay and static files |
+| [`apps/examples`](apps/examples) | Publishing for the [live examples](https://examples.connkit.dev/) |
 | [`apps/docs`](apps/docs) | The website and documentation at [connkit.dev](https://connkit.dev) |
 | [`examples`](examples) | Static example apps: a buzzer with fair rounds, cards, voting and suggestions. [Play them](https://connkit.dev/docs/examples/) |
 | [`tests`](tests) | Cross-package, simulated network, browser and packaging tests |
