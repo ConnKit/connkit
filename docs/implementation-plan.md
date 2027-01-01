@@ -92,11 +92,16 @@ Keep dependency direction toward protocol and core. The SDK cannot import server
 
 **Done** — Published [recovery times and persistence limits](results/m5.md). A node death or restart preserves committed room data. Live messages in flight, unacknowledged writes and unused host transfer codes are lost, and per-address limits start anew. If all nodes go down, rooms can resume within their normal expiry when the service returns with its stored data intact. Restoring from backup loses running rooms.
 
-## M6 — Commercial readiness
+## M6 — Free beta by invitation
 
-Choose subscription and event-pass experiments using measured cost per room-hour and delivered GiB. Add entitlement reconciliation, signed billing notifications, idempotent processing, spend alerts and cancellation handling. Test billing outages and duplicate notifications. Keep existing sessions alive through ordinary plan changes. Finalize licensing, package provenance, tenant deletion, support procedures and service limits before charging.
+Decided on 2027-01-01: the managed service stays free while it is a beta, and payments wait until everything else is feature-complete, in [M9](#m9--commercial-readiness).
 
-**Gate** — Reconcile test invoices to usage fixtures, demonstrate a hard spend cap, complete a support recovery drill and obtain explicit approval for public pricing and launch.
+- Let invited people sign up and sign in with GitHub or Google, and create and manage their own applications. The operator keeps the list of invitations.
+- Delete applications and tenants for good, also after a backup was restored.
+- Measure the cost per room-hour and delivered GiB, and set the limits of the beta from it.
+- Publish terms, a privacy policy and the limits.
+
+**Gate** — An invited person gets from the invitation to a running application without the operator, and somebody without one gets no account. Isolation between tenants holds for accounts and sessions. An account and its data can be deleted, and a restored backup does not bring them back. Limits hold without anybody being charged.
 
 ## M7 — Audience scale
 
@@ -115,6 +120,12 @@ Decided on 2027-01-01. The three parts do not depend on each other.
 Put each behind the transport adapter and leave room logic alone. WebSockets with JSON stay the default, and existing clients keep working unchanged.
 
 **Gate** — The conformance and fault suites pass over every transport, also with participants on different ones in the same room. A client falls back to polling on a network that blocks WebSockets and keeps its seat. Older SDKs work next to new ones. Results state latency and overhead for each transport.
+
+## M9 — Commercial readiness
+
+Starts once M6 to M8 are done. Offer fixed monthly plans and event passes with hard limits, and never charge for exceeding one. Set prices from measured cost per room-hour and delivered GiB. Open sign-up to everyone. Add entitlement reconciliation, signed billing notifications, idempotent processing, spend alerts and cancellation handling. Test billing outages and duplicate notifications. Keep existing sessions alive through ordinary plan changes. Finalize package provenance, support procedures and service limits before charging.
+
+**Gate** — Reconcile test invoices to usage fixtures, demonstrate a hard spend cap, complete a support recovery drill and obtain explicit approval for public pricing and launch.
 
 ## Verification matrix
 

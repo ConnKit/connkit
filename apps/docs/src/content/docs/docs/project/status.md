@@ -15,7 +15,7 @@ Phone testing has covered a few recovery checks with Chrome on one iPhone. Andro
 | Apps on other platforms | Possible through the [open protocol](/docs/protocol/write-a-client/). Bindings are [planned](/docs/project/roadmap/). |
 | Relay, the `connkit` command | Works, with rooms in memory or in a file. Not on npm either. |
 | Protocol version 1 | Written down and covered by [fixtures](/docs/protocol/overview/#fixtures). Not frozen before the first release. |
-| Managed service | [Private beta](/docs/managed-service/). Sign-up is not open. |
+| Managed service | [Private beta](/docs/managed-service/), free and by invitation. |
 | [Licence](/docs/project/licence/) | Apache-2.0 for the SDK, the React bindings and the protocol. AGPL-3.0 for the relay. |
 
 ## What works

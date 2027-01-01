@@ -13,9 +13,10 @@ This is the order in which ConnKit is being built. Plans can change, and there a
 | M3 | A second host, saved state, groups, polls, React | Done |
 | M4 | The managed service, in private beta | Done |
 | M5 | Rooms that continue when a relay process is lost | Done |
-| M6 | A managed service that is open to everyone | Planned |
+| M6 | Free beta of the managed service, by invitation | In progress |
 | M7 | Rooms for audiences of thousands | Planned |
 | M8 | Binary data, HTTP polling and raw TCP | Planned |
+| M9 | The managed service for everyone, with paid plans | Planned |
 
 "Done" means built and tested in simulation and desktop Chromium. Several steps on [real devices](/docs/project/status/#what-has-not-been-tested) are still open for M1 to M5.
 
@@ -31,7 +32,7 @@ Every room resumed in nine managed service staging runs covering three kinds of 
 
 ## Planned
 
-**M6: the managed service for everyone.** Open sign-up, published prices and limits, and a way to cap what you spend. Before that, rules for deleting data have to be settled.
+**M6: a free beta by invitation.** Invited people sign in with GitHub or Google and set up their own applications. The beta costs nothing and has limits, which will be published together with terms and a privacy policy. You can delete your account and everything that belongs to it.
 
 **M7: large audiences.** The goal is a vote with 5,000 people in one room. This needs:
 
@@ -44,6 +45,8 @@ Every room resumed in nine managed service staging runs covering three kinds of 
 - Binary frames, so that an app can send bytes without turning them into text first.
 - HTTP polling, as a fallback for networks that block WebSockets. It will be slower, and the shared clock less exact.
 - Raw TCP, for devices and programs without a WebSocket library.
+
+**M9: the managed service for everyone.** This comes last, once the rest is complete: open sign-up, and paid plans with hard limits. Going over a limit will never cost extra.
 
 **Bindings for platforms other than the web.** Today there is one SDK, for browsers and Node.js. Apps on other platforms can take part already by [speaking the protocol](/docs/protocol/write-a-client/), but have to handle reconnection and time themselves.
 
