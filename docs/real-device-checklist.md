@@ -97,6 +97,15 @@ The service is deployed. Use the examples at [examples.connkit.dev](https://exam
 | [ ] | C5 | Join with at least 20 phones on one venue Wi-Fi, which share one public address | Nobody is refused |
 | [ ] | C6 | Sign in to the console on a phone and a laptop, change a limit and end a room | Readable, and works with a password manager |
 
+## More than one node (M5)
+
+Not possible yet: the managed service still runs one process. These need two, as described in the runbooks of the private repository once they exist.
+
+| iOS | Android | ID | Do | Expect |
+| --- | --- | --- | --- | --- |
+| [ ] | [ ] | N1 | Kill the process that serves the room during a round, while another one runs | Same player in the same room by itself, without entering a code. Note how long it took. |
+| [ ] | [ ] | N2 | As N1, with the phone locked, and unlock it a minute later | As N1 |
+
 ## Browsers and venue
 
 | Done | ID | Do | Expect |

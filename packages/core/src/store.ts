@@ -43,8 +43,8 @@ export class Fenced extends Error {
  */
 export interface Store {
   readonly durability: "memory" | "disk";
-  /** Takes over every stored room by raising its epoch. */
-  open(): StoredRoom[];
+  /** Takes over stored rooms by raising their epoch: every one, or only those named. Leaves out what it does not have. */
+  open(sessions?: readonly string[]): StoredRoom[];
   create(room: RoomRecord, members: readonly MemberRecord[]): void;
   /**
    * All or nothing. Throws `Fenced`, before calling `change`, unless `authority` is the current one. `required` is for what

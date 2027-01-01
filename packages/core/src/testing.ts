@@ -112,9 +112,14 @@ export class FakeDatabase {
     return "committed";
   }
 
-  /** Takes every room over for a new process. */
-  load(): LoadedRoom[] {
-    for (const [session, row] of this.#rooms) this.#rooms.set(session, { ...row, room: { ...row.room, epoch: row.room.epoch + 1 } });
-    return [...this.#rooms.values()];
+  /** Takes rooms over for another process: every one, or only those named. */
+  load(sessions: readonly string[] = [...this.#rooms.keys()]): LoadedRoom[] {
+    return sessions.flatMap((session) => {
+      const row = this.#rooms.get(session);
+      if (!row) return [];
+      const taken = { ...row, room: { ...row.room, epoch: row.room.epoch + 1 } };
+      this.#rooms.set(session, taken);
+      return [taken];
+    });
   }
 }

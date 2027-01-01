@@ -9,7 +9,7 @@ import { Outlet } from "./outlet.ts";
 import type { Clock, Connection, Ids, Usage } from "./ports.ts";
 import { Probe } from "./probe.ts";
 import { createRoom, HOST, step, type RoomEvent, type RoomState, type Step } from "./room.ts";
-import { Fenced, type Authority, type SnapshotRecord, type Store, type Transaction } from "./store.ts";
+import { Fenced, type Authority, type SnapshotRecord, type Store, type StoredRoom, type Transaction } from "./store.ts";
 
 export type Limits = {
   rooms: number;
@@ -95,6 +95,13 @@ export type CreateOptions = {
 /** Contains no codes, so that it can be shown to an operator. */
 export type RoomSummary = { session: string; app: string; status: "pending" | RoomStatus; players: number };
 
+/**
+ * What became of a room that a running relay was asked to restore. `live`: this relay serves it already, and nothing
+ * changed. `expired`: its time to wait for a host was over, so it has been removed. `missing`: the store does not have it,
+ * or not for this relay.
+ */
+export type Restored = { session: string } & ({ outcome: "restored" | "live"; epoch: number } | { outcome: "expired" | "missing" });
+
 type Bound = { connection: Outlet; probe: Probe; heard: number; cancelBeat: () => void };
 /** What the relay keeps beside the room state for each member. */
 type Seat = {
@@ -179,8 +186,8 @@ export class Relay {
   readonly #delay = new Histogram();
   readonly #commits = new Histogram();
   readonly #counts = { resumes: 0, replaced: 0, silent: 0, rateLimited: 0, egressLimited: 0, hostAway: 0, adoptions: 0, notSaved: 0 };
-  /** Tries to remove a room from the store that could not be removed before. */
-  readonly #removals = new Set<() => void>();
+  /** By session: tries to remove a room from the store that could not be removed before. */
+  readonly #removals = new Map<string, () => void>();
   #stopped = false;
 
   /** Takes over the rooms in `store`. `report` hears of commits that failed. */
@@ -191,7 +198,7 @@ export class Relay {
     this.#report = options.report ?? (() => {});
     this.#usage = options.usage;
     this.#limits = { ...DEFAULT_LIMITS, ...options.limits };
-    this.#restore();
+    for (const stored of this.#store.open()) this.#revive(stored);
     this.#store.watch?.((id) => {
       const session = this.#sessions.get(id);
       if (session) this.#abandon(session);
@@ -199,7 +206,7 @@ export class Relay {
   }
 
   get stats(): { rooms: number; tickets: number; strangers: number } {
-    return { rooms: this.#codes.size, tickets: this.#grants.size, strangers: this.#strangers.size };
+    return { rooms: this.#sessions.size, tickets: this.#grants.size, strangers: this.#strangers.size };
   }
 
   get metrics(): Metrics {
@@ -219,7 +226,7 @@ export class Relay {
     if (known !== undefined) return this.#grant(this.#sessions.get(known)!, HOST, credential);
     // The creator has moved on to another secret, so whoever repeats this one is late or somebody else.
     if (id !== undefined && this.#sessions.has(id)) return { ok: false, code: "INVALID_CREDENTIAL" };
-    if (this.#codes.size >= this.#limits.rooms) return { ok: false, code: "FULL" };
+    if (this.#sessions.size >= this.#limits.rooms) return { ok: false, code: "FULL" };
     if (custom !== undefined && this.#codes.has(key(app, custom))) return { ok: false, code: "CODE_TAKEN" };
     let code = custom ?? this.#ids.code();
     for (let tries = 1; this.#codes.has(key(app, code)); tries++) {
@@ -264,7 +271,9 @@ export class Relay {
       collections: undefined!, recovery: null, retired: [], claims: [], deadline: null, stored: null, owed: new Set(), cancelRetry: () => {}, cancelWait: () => {}, outage: false,
     };
     session.collections = this.#collections(session, []);
-    this.#codes.set(key(app, code), session);
+    // Only a restored room can find its code in use. Its members come back by session, and newcomers reach the other room.
+    const slot = key(app, code);
+    if (!this.#codes.has(slot)) this.#codes.set(slot, session);
     this.#sessions.set(state.session, session);
     return session;
   }
@@ -280,31 +289,64 @@ export class Relay {
     }, records);
   }
 
-  /** Rooms of an earlier process. Nobody is connected, and the time for a host to return goes on where it was. */
-  #restore(): void {
-    for (const { room, members, collections } of this.#store.open()) {
-      const left = room.deadline === null ? this.#limits.hostGraceMs : Math.min(room.deadline - this.#clock.wall(), this.#limits.hostGraceMs);
-      if (left <= 0) {
-        this.#discard(room);
-        continue;
-      }
-      const players = members.filter(({ id }) => id !== HOST);
-      const session = this.#track(room.app, room.code, {
-        ...createRoom(room.session, this.#ids.clockEpoch(), room.capacity),
-        epoch: room.epoch, generation: room.generation, joined: room.joined, status: "suspended", host: "disconnected",
-        participants: new Map(players.map(({ id }) => [id, "disconnected"])),
-        groups: new Map(players.flatMap(({ id, groups }) => (groups.length ? [[id, groups]] : []))),
-      });
-      Object.assign(session, { recovery: room.recovery, retired: room.retired, outage: true, deadline: this.#clock.now() + left });
-      for (const { id, secrets } of members) {
-        this.#seat(session, id).secrets = secrets;
-        for (const secret of secrets) session.secrets.set(secret, id);
-      }
-      session.collections = this.#collections(session, collections);
-      if (room.deadline === null) this.#settle(session);
-      else session.stored = session.deadline;
-      this.#wait(session);
+  /**
+   * Takes over rooms that another process has left in the store, while this relay is running, just as a new relay takes
+   * over all of them. The answer has one entry for each session, in order. The room limit does not apply, since these
+   * rooms exist already. If a room here has the same code, it keeps it.
+   *
+   * The caller makes sure that the other process has stopped serving them. If not, the higher epoch keeps it from writing,
+   * but not from passing on messages. Until a room is here, `resume` answers EXPIRED, which clients take as final.
+   *
+   * Throws if the relay has stopped or the store cannot be read.
+   */
+  restore(sessions: readonly string[]): Restored[] {
+    if (this.#stopped) throw new Error("The relay has stopped");
+    const asked = [...new Set(sessions)];
+    // Opening a live room would raise its epoch and so lock out this very relay.
+    const live = new Set(asked.filter((id) => this.#sessions.has(id)));
+    const absent = asked.filter((id) => {
+      if (live.has(id)) return false;
+      // It has ended here, so it must be gone before anything else.
+      const again = this.#removals.get(id);
+      this.#removals.delete(id);
+      again?.();
+      return !this.#removals.has(id);
+    });
+    const stored = absent.length ? this.#store.open(absent) : [];
+    const expired = new Set(stored.filter((room) => !this.#revive(room)).map(({ room }) => room.session));
+    return asked.map((session): Restored => {
+      const state = this.#sessions.get(session)?.state;
+      if (state) return { session, outcome: live.has(session) ? "live" : "restored", epoch: state.epoch };
+      return { session, outcome: expired.has(session) ? "expired" : "missing" };
+    });
+  }
+
+  /** A room of an earlier process. Nobody is connected, and the time for a host to return goes on where it was. False if that is over. */
+  #revive({ room, members, collections }: StoredRoom): boolean {
+    const slot = key(room.app, room.code);
+    if (this.#ending.get(slot) === room.session) this.#ending.delete(slot); // It ended here once, and another process had it since.
+    const left = room.deadline === null ? this.#limits.hostGraceMs : Math.min(room.deadline - this.#clock.wall(), this.#limits.hostGraceMs);
+    if (left <= 0) {
+      this.#discard(room);
+      return false;
     }
+    const players = members.filter(({ id }) => id !== HOST);
+    const session = this.#track(room.app, room.code, {
+      ...createRoom(room.session, this.#ids.clockEpoch(), room.capacity),
+      epoch: room.epoch, generation: room.generation, joined: room.joined, status: "suspended", host: "disconnected",
+      participants: new Map(players.map(({ id }) => [id, "disconnected"])),
+      groups: new Map(players.flatMap(({ id, groups }) => (groups.length ? [[id, groups]] : []))),
+    });
+    Object.assign(session, { recovery: room.recovery, retired: room.retired, outage: true, deadline: this.#clock.now() + left });
+    for (const { id, secrets } of members) {
+      this.#seat(session, id).secrets = secrets;
+      for (const secret of secrets) session.secrets.set(secret, id);
+    }
+    session.collections = this.#collections(session, collections);
+    if (room.deadline === null) this.#settle(session);
+    else session.stored = session.deadline;
+    this.#wait(session);
+    return true;
   }
 
   join(app: string, rawCode: string): Result<Allocated> {
@@ -427,10 +469,10 @@ export class Relay {
   stop(): void {
     this.#stopped = true;
     const survives = this.#store.durability === "disk";
-    for (const again of this.#removals) again(); // The last chance.
+    for (const again of this.#removals.values()) again(); // The last chance.
     this.#removals.clear();
     for (const refuse of [...this.#strangers]) refuse(survives ? "INTERNAL" : "CLOSED");
-    for (const session of [...this.#codes.values()]) {
+    for (const session of [...this.#sessions.values()]) {
       if (survives) this.#abandon(session);
       else this.#end(session, "CLOSED");
     }
@@ -891,14 +933,14 @@ export class Relay {
       this.#report(error);
       if (error instanceof Fenced || this.#stopped) return;
       const cancel = this.#clock.after(RETRY_MS, () => {
-        this.#removals.delete(again);
+        this.#removals.delete(room.session);
         this.#discard(room);
       });
       const again = () => {
         cancel();
         this.#discard(room);
       };
-      this.#removals.add(again);
+      this.#removals.set(room.session, again);
     }
   }
 

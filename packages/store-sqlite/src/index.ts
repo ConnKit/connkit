@@ -35,9 +35,10 @@ export class SqliteStore implements Store {
     }
   }
 
-  open(): StoredRoom[] {
-    this.#run("UPDATE room SET epoch = epoch + 1");
-    return this.#all("SELECT * FROM room").map((row) => ({
+  open(sessions?: readonly string[]): StoredRoom[] {
+    const [named, values] = sessions ? [" WHERE session IN (SELECT value FROM json_each(?))", [JSON.stringify(sessions)]] : ["", []];
+    this.#run(`UPDATE room SET epoch = epoch + 1${named}`, ...values);
+    return this.#all(`SELECT * FROM room${named}`, ...values).map((row) => ({
       room: {
         session: row.session, app: row.app, code: row.code, capacity: row.capacity, joined: row.joined, epoch: row.epoch,
         generation: row.generation, deadline: row.deadline, recovery: row.recovery, retired: JSON.parse(row.retired),

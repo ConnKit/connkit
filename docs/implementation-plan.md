@@ -89,6 +89,8 @@ Keep dependency direction toward protocol and core. The SDK cannot import server
 
 **Gate** — No overlapping accepted ownership in fault traces. Reconnect to a replacement node without re-entering codes. Demonstrate graceful shutdown and rollback. Publish measured recovery time and persistence boundaries.
 
+**Status** — Started. A running relay can take over named rooms that another process left in their shared store, with `Relay.restore`. Deciding which process takes which rooms, and sending clients there, is still to be built. The managed service runs one process until then.
+
 ## M6 — Commercial readiness
 
 Choose subscription and event-pass experiments using measured cost per room-hour and delivered GiB. Add entitlement reconciliation, signed billing notifications, idempotent processing, spend alerts and cancellation handling. Test billing outages and duplicate notifications. Keep existing sessions alive through ordinary plan changes. Finalize licensing, package provenance, tenant deletion, support procedures and service limits before charging.

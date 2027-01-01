@@ -16,8 +16,8 @@ export class MemoryStore implements Store {
   readonly durability = "memory";
   readonly #rooms = new Map<string, Entry>();
 
-  open(): StoredRoom[] {
-    return [...this.#rooms.values()].map((entry) => {
+  open(sessions: readonly string[] = [...this.#rooms.keys()]): StoredRoom[] {
+    return sessions.flatMap((session) => this.#rooms.get(session) ?? []).map((entry) => {
       entry.room = { ...entry.room, epoch: entry.room.epoch + 1 };
       return { room: entry.room, members: [...entry.members.values()], collections: [...entry.collections.values()] };
     });

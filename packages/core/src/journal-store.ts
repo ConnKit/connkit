@@ -50,6 +50,8 @@ type Entry = {
   cancelRetry: () => void;
   /** Outcomes to handle in order, if a backend answers while an earlier one is being handled. */
   outcomes: (() => void)[] | undefined;
+  /** This process has taken the room over again, so nothing that is still under way for this entry matters. */
+  superseded: boolean;
 };
 
 type Waiting = Set<{ then: () => void }>;
@@ -71,7 +73,8 @@ export class JournalStore implements Store {
   readonly #backend: Backend;
   readonly #stallMs: number;
   readonly #memory = new MemoryStore();
-  readonly #loaded: StoredRoom[];
+  /** Rooms that the relay has not asked for yet. */
+  readonly #loaded = new Map<string, StoredRoom>();
   readonly #entries = new Map<string, Entry>();
   #lost: (session: string) => void = () => {};
   #closed = false;
@@ -82,7 +85,33 @@ export class JournalStore implements Store {
     this.#clock = options.clock;
     this.#backend = options.backend;
     this.#stallMs = options.stallMs ?? 5_000;
-    this.#loaded = (options.loaded ?? []).map(({ room, members, collections, version, snapshots, responses }) => {
+    this.load(options.loaded ?? []);
+  }
+
+  /**
+   * Adds rooms that this process has taken over since, with their new epoch. The relay gets them with `open`. A room
+   * that is here already gives way only to a later epoch, which means that it had been lost in between. One that has
+   * ended here stays ended even if that is not committed yet, unless another process has owned it since.
+   *
+   * Take over a room only once at a time, and never one that the relay has created but not stored, as its host has not arrived.
+   */
+  load(rooms: readonly LoadedRoom[]): void {
+    this.#refuseIfClosed();
+    for (const { room, members, collections, version, snapshots, responses } of rooms) {
+      const known = this.#entries.get(room.session);
+      if (known) {
+        if (known.room.epoch >= room.epoch) continue;
+        known.superseded = true;
+        known.cancelRetry();
+        this.#entries.delete(room.session);
+        const ending = known.current?.batch.removed === true;
+        // One step is this takeover itself, so nobody else has had the room.
+        if ((ending || known.next?.batch.removed) && room.epoch === known.room.epoch + 1) {
+          this.#removeAgain(room, version, known.waiting, ending);
+          continue;
+        }
+        this.#lost(room.session);
+      }
       this.#memory.create(room, members);
       this.#memory.write(room, (tx) => {
         for (const { kind, record } of snapshots) tx.snapshot(kind, 0, record);
@@ -90,8 +119,9 @@ export class JournalStore implements Store {
         for (const { collection, record } of responses) tx.respond(collection, record);
       });
       this.#track(room, version);
-      return { room, members, collections };
-    });
+      this.#loaded.set(room.session, { room, members, collections });
+    }
+    this.#checkDrained();
   }
 
   /** Rooms with changes that are not committed yet, and how long the oldest of these has been waiting. */
@@ -100,8 +130,13 @@ export class JournalStore implements Store {
     return { rooms: since.length, oldestMs: since.length ? this.#clock.now() - Math.min(...since) : 0 };
   }
 
-  open(): StoredRoom[] {
-    return this.#loaded.splice(0);
+  /** Each loaded room once. Its epoch has been raised already. */
+  open(sessions: readonly string[] = [...this.#loaded.keys()]): StoredRoom[] {
+    return sessions.flatMap((session) => {
+      const room = this.#loaded.get(session);
+      this.#loaded.delete(session);
+      return room ?? [];
+    });
   }
 
   create(room: RoomRecord, members: readonly MemberRecord[]): void {
@@ -220,12 +255,25 @@ export class JournalStore implements Store {
     this.#entries.clear();
   }
 
+  /** Under the new epoch, since the database ignores a removal with the old one. Whoever waits for the removal goes on waiting. */
+  #removeAgain(room: RoomRecord, version: number, [ready, later]: [Waiting, Waiting], ending: boolean): void {
+    const entry = this.#track(room, version);
+    entry.waiting[1] = ending ? ready : later; // Otherwise `ready` waits for a write that is lost.
+    this.#batch(entry).removed = true;
+    this.#flush(room.session);
+    if (ending) entry.waiting[1] = later;
+  }
+
+  #checkDrained(): void {
+    if (this.#drained.length > 0 && this.backlog.rooms === 0) for (const then of this.#drained.splice(0)) then();
+  }
+
   #refuseIfClosed(): void {
     if (this.#closed) throw new Error("The store is closed");
   }
 
   #track(room: RoomRecord, version: number): Entry {
-    const entry: Entry = { room, version, waiting: [new Set(), new Set()], cancelRetry: () => {}, outcomes: undefined };
+    const entry: Entry = { room, version, waiting: [new Set(), new Set()], cancelRetry: () => {}, outcomes: undefined, superseded: false };
     this.#entries.set(room.session, entry);
     return entry;
   }
@@ -253,7 +301,7 @@ export class JournalStore implements Store {
 
   #offer(session: string, entry: Entry, batch: Batch, wait: number): void {
     const finish = (outcome: Outcome) => {
-      if (this.#closed) return;
+      if (this.#closed || entry.superseded) return;
       if (outcome === "failed") {
         entry.cancelRetry = this.#clock.after(wait, () => this.#offer(session, entry, batch, Math.min(wait * 2, RETRY_MS.most)));
         return;
@@ -274,7 +322,7 @@ export class JournalStore implements Store {
         for (const { then } of ready) then();
         if (batch.removed) for (const { then } of later) then();
       }
-      if (this.backlog.rooms === 0) for (const then of this.#drained.splice(0)) then();
+      this.#checkDrained();
     };
     this.#backend.commit(batch, (outcome) => {
       // Whoever waits for this batch hears of it before anyone who waits for the next, even if that is committed at once.
