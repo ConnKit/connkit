@@ -251,15 +251,16 @@ export class Device {
         removeItem: (key) => void this.#stored.delete(key),
       },
       post: (url, body, timeoutMs) => new Promise((resolve, reject) => {
+        const page = this.#page; // One that is gone must not go on because of an answer to its last request.
         const cancel = this.#after(timeoutMs, () => reject(new Error("timeout")));
         clock.after(this.#delay("up"), () => {
           if (this.#state !== "up") return;
-          if (!network.running) return reject(new Error("connection refused"));
+          if (!network.running) return void (page === this.#page && reject(new Error("connection refused")));
           const target = route(url.pathname)!;
           const room = roomOf(network.relay, target, body);
           const { status, body: answer } = network.front(target, body, (text) => discover(network.relay, target, text, network.full));
           const reply = () => void clock.after(this.#delay("down"), this.#local(() => {
-            if (this.#state !== "up" || (this.loseAnswers > 0 && this.loseAnswers--)) return;
+            if (page !== this.#page || this.#state !== "up" || (this.loseAnswers > 0 && this.loseAnswers--)) return;
             cancel();
             resolve({ ok: status === 200, text: JSON.stringify(answer) });
           }));
