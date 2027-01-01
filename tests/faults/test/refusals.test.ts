@@ -121,17 +121,31 @@ for (const [body, code, retryable] of joining) {
   });
 }
 
-test("a full room is joined as soon as there is space, and refused after the time limit otherwise", async () => {
-  const network = new Network();
-  const { room, joins } = await host(network, 1);
-  const first = await network.until(network.device(LAN).client().join(room.code));
-  const { error, ms } = await network.until(outcome(network, network.device(LAN).client().join(room.code)));
-  assert.deepEqual([error!.code, error!.retryable, ms > 15_000 && ms <= 20_000], ["FULL", true, true]);
-  const waiting = network.device(LAN).client().join(room.code);
-  await network.run(5_000);
-  first.leave();
-  assert.equal((await network.until(waiting)).connected, true);
-  assert.equal(joins.length, 2);
+for (const [name, front] of Object.entries(versions)) {
+  test(`a full room of ${name} fails a join at once, and a later one gets the seat that became free`, async () => {
+    const network = new Network();
+    network.front = front;
+    const { room, joins } = await host(network, 1);
+    const first = await network.until(network.device(LAN).client().join(room.code));
+    const client = network.device(LAN).client();
+    const { error, ms } = await network.until(outcome(network, client.join(room.code)));
+    assert.deepEqual([error!.code, error!.retryable], ["FULL", true]);
+    assert.ok(ms < 100, `${ms} ms`);
+    first.leave();
+    await network.run(100);
+    assert.equal((await network.until(client.join(room.code))).connected, true);
+    assert.equal(joins.length, 2);
+  });
+}
+
+test("a relay that is too busy for another socket is asked again", async () => {
+  const network = new Network({ limits: { strangers: 1 } });
+  const { room, joins } = await host(network);
+  const stranger = network.relay.connect({ send: () => true, ping() {}, close() {}, abort() {} })!;
+  const entering = outcome(network, network.device(LAN).client().join(room.code));
+  await network.run(1_000);
+  stranger.closed();
+  assert.deepEqual([(await network.until(entering)).error, joins.length], [undefined, 1]);
 });
 
 test("a relay that never answers fails a join within the time limit", async () => {

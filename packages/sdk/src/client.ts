@@ -39,8 +39,8 @@ export type Client<A extends AppEvents> = {
   host(options?: HostOptions): Promise<HostRoom<A>>;
   /**
    * Enters a room as a new participant. Keeps trying for up to 20 s while the relay cannot be reached or says that a
-   * later attempt can work, for instance because it restarts, the host is away or the room is full. Then rejects with the
-   * last reason. Rejects at once if trying again cannot help, as with a wrong code. Never takes two seats.
+   * later attempt can work, for instance because it restarts or the host is away. Then rejects with the last reason.
+   * Rejects at once if waiting does not help, as with a wrong code or, with FULL, a full room. Never takes two seats.
    */
   join(code: string): Promise<Participant<A>>;
   /**
@@ -180,8 +180,10 @@ export function createClientOn<A extends AppEvents>(platform: Platform, options:
         const passing = error.retryable || stale || (seat.keyed === true && !dialling && !isFinal(error));
         // The host may see us already, and an older relay would take another attempt for somebody else.
         const safe = !dialling || stale || seat.keyed;
+        // A seat may become free much later or never, so the person should hear of it now. A full relay refuses a socket, which passes.
+        const full = !dialling && error.code === "FULL";
         const left = until - platform.now() - LAST_ATTEMPT_MS;
-        if (!passing || !safe || left <= 0) {
+        if (!passing || !safe || full || left <= 0) {
           unsettled.set(code, seat);
           throw error;
         }

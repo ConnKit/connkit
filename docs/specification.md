@@ -284,7 +284,8 @@ These settle questions raised by [ADR 0001](decisions/0001-transport.md#resolve-
 - The key is also the first secret for `resume`. A client that has been given a `sessionId` uses that first. It posts the code again only after EXPIRED or INVALID_CREDENTIAL, which mean that it is not in the room.
 - A relay that knows about keys answers with `keyed: true`. One from before M5 ignores the key. After such an answer the client must not repeat a join whose socket failed, unless the ticket was refused with INVALID_CREDENTIAL, because the host may see it already.
 - A seat is given up when its ticket runs out unused, with a key as without.
-- The SDK's `join` repeats retryable refusals and lost answers with the delays above, for at most 20 s in total. Then it rejects with the last reason, which keeps its retry hint. Calling `join` again on the same client after a failure asks for the same seat.
+- FULL as the answer to a join ends it at once, with or without the flag. The flag stays true, since a seat can become free and a button to try again makes sense, but nobody knows when. A socket closed with FULL is about a busy relay and is retried.
+- The SDK's `join` repeats other retryable refusals, such as HOST_AWAY, and lost answers with the delays above, for at most 20 s in total. Then it rejects with the last reason, which keeps its retry hint. Calling `join` again on the same client after a failure asks for the same seat.
 
 ## 5. Time and fairness
 

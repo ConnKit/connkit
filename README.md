@@ -52,7 +52,7 @@ Types describe your own pages, but anyone can send anything, so pass `validate` 
 - Nothing is queued. `send` returns `SENT`, or why it did not, and messages missed during an outage are gone.
 - When `room.onPresence` reports a player `online`, send them the current state. `player.onConnection`, `player.onHostChange` and `room.onConnection` report outages for the page to show.
 - Start a page with `app.resume(code)` or `app.resumeHost()`, and join or create a room only if that finds none. The host page has to save its own state, as described next.
-- `app.join(code)` waits up to 20 s for a relay that restarts, a host that is away or a full room, so show that it is busy. When any call fails, `error.retryable` says whether a button to try again makes sense.
+- `app.join(code)` waits up to 20 s for a relay that restarts or a host that is away, so show that it is busy. A full room fails at once. When any call fails, `error.retryable` says whether a button to try again makes sense.
 - `clock.now()` and `clock.at()` use the relay's time on every device. Check `clock.status.synchronized` before relying on it.
 - `room.mark(deadline)` resolves when no input received before the deadline can still arrive.
 
