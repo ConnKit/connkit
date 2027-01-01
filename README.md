@@ -5,7 +5,7 @@ ConnKit connects devices. One app opens a room and runs the application logic. P
 **[Documentation](https://connkit.dev/docs/)** · **[Quickstart](https://connkit.dev/docs/quickstart/)** · **[Live examples](https://connkit.dev/docs/examples/)** · **[Roadmap](https://connkit.dev/docs/project/roadmap/)**
 
 > [!NOTE]
-> ConnKit is in early development. It is not on npm yet, has no licence yet, and [has not been tested on real phones](https://connkit.dev/docs/project/status/). You run it from this repository.
+> ConnKit is in early development. It is not on npm yet, has no licence yet, and runs from this repository. Phone testing has covered a few recovery checks with Chrome on one iPhone. Android and load testing are still open. See [project status](https://connkit.dev/docs/project/status/).
 
 ## Try the buzzer
 

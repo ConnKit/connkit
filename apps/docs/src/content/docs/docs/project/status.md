@@ -3,7 +3,7 @@ title: Project status
 description: What works in ConnKit today, how it was tested, and what nobody has tried yet.
 ---
 
-ConnKit is in early development. Everything in this documentation works unless it is marked as planned, but it has not been tried on real phones or under load.
+ConnKit is in early development. Phone testing has covered a few recovery checks with Chrome on one iPhone. Android and load testing are still open.
 
 ## At a glance
 
@@ -39,13 +39,15 @@ Without a licence, the code is public but you have no general permission to use 
 
 Every result has its conditions and limits in [`docs/results`](https://github.com/ConnKit/connkit/tree/main/docs/results).
 
-In two managed service staging tests, all five rooms in each run resumed after a relay was stopped. The longest gaps in live messages were 23.8 s and 21.9 s. Two runs are too few to estimate the 95th percentile of recovery time. See the [M5 results](https://github.com/ConnKit/connkit/blob/main/docs/results/m5.md).
+In nine managed service staging runs with three to five rooms each, every room resumed without anyone re-entering a code after a relay node failure. Room takeover took 14.7 to 17.8 s, and the longest gap in live messages was 24.5 s. Nine runs are too few to estimate the 95th percentile of recovery time.
+
+Chrome on one iPhone reconnected as the same participant after a relay node failure, both while open and after a minute locked. Joining just after the failure passed after the SDK's join timeout was raised to 30 s. In one upgrade from the single-node version, the running room kept its iPhone participant and its open poll. See the [M5 results](https://github.com/ConnKit/connkit/blob/main/docs/results/m5.md).
 
 ## What has not been tested
 
 | Not tested | What could differ |
 | --- | --- |
-| Real phones, iOS or Android | How long a locked phone keeps its connection, and what remains of a page that the system has discarded |
+| Android and the remaining iOS checks | Recovery on Android, what remains of a page that the system has discarded, and how other phones behave during an upgrade |
 | Safari and Firefox | Anything that depends on the browser |
 | Real Wi-Fi at a venue | Access points that separate devices, weak signals, login pages |
 | Sustained load | How many devices one relay can serve. No number is claimed. |
