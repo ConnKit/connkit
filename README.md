@@ -1,6 +1,8 @@
 # ConnKit
 
-ConnKit is a multiplayer SDK and relay for live interactive applications. A host page runs the application logic, and participants join from their own devices with a room code. Applications are static pages. They need no server code.
+ConnKit connects devices with static web pages. One page opens a room and runs the application logic. Phones, screens and other browsers join it with a code, and a relay carries messages and shared state between them. Use it for a remote control, screens that show the same thing, state shared between devices, or a game that a whole audience joins. It needs no server code.
+
+**[connkit.dev](https://connkit.dev)** has the [quickstart](https://connkit.dev/docs/quickstart/) and the [documentation](https://connkit.dev/docs/).
 
 It is in early development and not published yet. The local relay works. Players and hosts reconnect by themselves and keep their place through lost Wi-Fi, sleep and page reloads. If the host device is lost, a second one can continue the event. This has been tested in simulation and desktop Chromium, [not yet on real devices](docs/results/m3.md).
 
@@ -145,6 +147,7 @@ function Lobby({ room }: { room: HostRoom<Quiz> }) {
 | [`packages/sdk`](packages/sdk) | Client for host and player pages |
 | [`packages/react`](packages/react) | React bindings |
 | [`apps/local`](apps/local) | The `connkit` command: relay and static files |
+| [`apps/docs`](apps/docs) | The website and documentation at [connkit.dev](https://connkit.dev) |
 | [`examples`](examples) | Static example apps: a buzzer with fair rounds, cards, voting and suggestions. [Try them](https://examples.connkit.dev) |
 | [`tests`](tests) | Cross-package, simulated network, browser and packaging tests |
 

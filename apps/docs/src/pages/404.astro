@@ -1,0 +1,14 @@
+---
+import Page from "../components/Page.astro";
+---
+<Page title="Page not found" description="There is no page at this address." canonical={false}>
+  <main class="lost wrap">
+    <h1>There is no page here</h1>
+    <p>The address may have changed. <a href="/docs/">Open the documentation</a> and search from there, or go <a href="/">back to the start</a>.</p>
+  </main>
+</Page>
+<style>
+  .lost { padding-block: 6rem 8rem; }
+  .lost h1 { font: 800 clamp(2rem, 6vw, 3.5rem)/1.05 var(--font-display); margin: 0 0 1rem; }
+  .lost p { max-width: 36rem; font-size: 1.2rem; }
+</style>
