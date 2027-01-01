@@ -1,0 +1,8 @@
+---
+import Default from "@astrojs/starlight/components/SiteTitle.astro";
+import Beta from "./Beta.astro";
+---
+<span><Default><slot /></Default><Beta /></span>
+<style>
+  span { display: flex; align-items: center; gap: 0.6rem; min-width: 0; }
+</style>

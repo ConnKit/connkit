@@ -1,6 +1,7 @@
 ---
 import Page from "../components/Page.astro";
 import Mark from "../components/Mark.astro";
+import Beta from "../components/Beta.astro";
 import Stage from "../components/Stage.astro";
 
 const github = "https://github.com/ConnKit/connkit";
@@ -16,7 +17,7 @@ const handled = [
 <Page title="ConnKit: connect your devices in a few lines of code" description="ConnKit is an SDK and relay that connects phones, screens, laptops and other devices. They share messages and state, and you write no server code.">
   <header class="field">
     <div class="wrap top">
-      <a class="brand" href="/"><Mark />ConnKit</a>
+      <div class="name"><a class="brand" href="/"><Mark />ConnKit</a><Beta /></div>
       <nav aria-label="Main">
         <a href="/docs/">Docs</a>
         <a href="/docs/examples/">Examples</a>
@@ -75,7 +76,7 @@ const handled = [
       <div>
         <h2>One command, no cloud account</h2>
         <p>The relay is one command, and it can serve your web pages too. Add <code>--lan</code> and every device on the same Wi-Fi can join, with no internet connection.</p>
-        <p>ConnKit is in early development and not on npm yet. You run it from the repository. A <a href="/docs/managed-service/">managed relay</a> is in private beta. The <a href="/docs/project/roadmap/">roadmap</a> says what comes next.</p>
+        <p>All of ConnKit is a beta and can still change. It is not on npm yet, so you run it from the repository. A <a href="/docs/managed-service/">managed relay</a> is open to invited testers. The <a href="/docs/project/roadmap/">roadmap</a> says what comes next.</p>
         <p class="actions"><a class="solid" href="/docs/quickstart/">Open the quickstart</a> <a class="quiet" href={github}>View the source</a></p>
       </div>
       <pre tabindex="0"><code>{`git clone https://github.com/ConnKit/connkit.git
@@ -94,6 +95,7 @@ pnpm buzzer --lan`}</code></pre>
 <style>
   .field { background: var(--cord); overflow: hidden; }
   .top { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding-block: 1.25rem; }
+  .name { display: flex; align-items: center; gap: 0.6rem; }
   nav { display: flex; gap: clamp(1rem, 3vw, 2rem); }
   nav a { color: inherit; font-weight: 600; text-decoration: none; }
   nav a:hover { text-decoration: underline; text-underline-offset: 0.3em; }
@@ -124,6 +126,7 @@ pnpm buzzer --lan`}</code></pre>
     .intro { padding-block: 1.5rem; }
   }
   @media (max-width: 36rem) {
+    .top { flex-wrap: wrap; gap: 0.6rem 1rem; }
     .top .brand { font-size: 1.2rem; }
     nav { gap: 0.9rem; }
     dl { grid-template-columns: 1fr; gap: 1.5rem; }

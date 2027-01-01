@@ -1,5 +1,7 @@
 # @connkit/react
 
+> **Beta.** Names, limits and behaviour can [still change](https://connkit.dev/docs/project/status/).
+
 React bindings for [`@connkit/sdk`](https://connkit.dev/docs/reference/client/). The connection lives outside of components, so rendering and remounting never create or leave a room.
 
 ```tsx

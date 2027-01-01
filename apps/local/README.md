@@ -1,5 +1,7 @@
 # @connkit/server
 
+> **Beta.** Names, limits and behaviour can [still change](https://connkit.dev/docs/project/status/).
+
 The `connkit` command. It runs a relay, and serves web apps to go with it, from one process on your own computer. It needs no internet connection.
 
 ```sh
