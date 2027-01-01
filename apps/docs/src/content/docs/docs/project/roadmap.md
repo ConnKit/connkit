@@ -15,6 +15,7 @@ This is the order in which ConnKit is being built. Plans can change, and there a
 | M5 | Rooms that continue when a relay process is lost | Done |
 | M6 | A managed service that is open to everyone | Planned |
 | M7 | Rooms for audiences of thousands | Planned |
+| M8 | Binary data, HTTP polling and raw TCP | Planned |
 
 "Done" means built and tested in simulation and desktop Chromium. Several steps on [real devices](/docs/project/status/#what-has-not-been-tested) are still open for M1 to M5.
 
@@ -38,6 +39,12 @@ Every room resumed in nine managed service staging runs covering three kinds of 
 - Presence as a total for the host, instead of one event for every person.
 - Measurements, and published limits that follow from them.
 
+**M8: more ways to connect.** WebSockets with JSON stay the default, and existing apps keep working. Added to them are:
+
+- Binary frames, so that an app can send bytes without turning them into text first.
+- HTTP polling, as a fallback for networks that block WebSockets. It will be slower, and the shared clock less exact.
+- Raw TCP, for devices and programs without a WebSocket library.
+
 **Bindings for platforms other than the web.** Today there is one SDK, for browsers and Node.js. Apps on other platforms can take part already by [speaking the protocol](/docs/protocol/write-a-client/), but have to handle reconnection and time themselves.
 
 **Smaller things**, not tied to a milestone:
@@ -49,7 +56,6 @@ Every room resumed in nine managed service staging runs covering three kinds of 
 
 ## Under consideration
 
-- **A fallback for networks that block WebSockets.** Only if tests in venues show that enough phones are affected.
 - **One web page to join any application.** Codes are only unique within an application, so this needs a way to choose it.
 
 ## Not planned

@@ -147,6 +147,10 @@ After that the WebSocket stays open. If it breaks, the SDK asks for a new ticket
 
 There is no fallback to HTTP polling. A network that blocks WebSockets cannot use ConnKit.
 
+:::note[Planned]
+HTTP polling as a fallback, binary frames and raw TCP are on the [roadmap](/docs/project/roadmap/#planned) as M8.
+:::
+
 ## Why the host decides
 
 When several devices act at once, something has to put their actions in order and decide what they mean. In ConnKit that is the host:

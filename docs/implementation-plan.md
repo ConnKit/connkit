@@ -104,6 +104,18 @@ Choose subscription and event-pass experiments using measured cost per room-hour
 2. Add summary presence and disable unsolicited input in collection-only sessions. Test targeted delivery and host recovery with a partially consumed cursor.
 3. Benchmark one owner before distributing a room. Test a 5,000-member synchronized vote, including browser rendering and host processing. If a single owner fails the target, identify the limiting CPU, network, memory or host workload. Prototype gateways only for measured relay bottlenecks. Partition tests must include incomplete input windows and gateway loss. Advertise validated limits per profile.
 
+## M8 — More ways to connect
+
+Decided on 2027-01-01. The three parts do not depend on each other.
+
+1. **Binary frames.** Let apps send bytes as event data without base64. Agree on support when connecting, and specify what a recipient gets whose SDK is older. Choose the limits, and keep metering and egress caps exact. A compact encoding of all frames is a separate question, to be decided by measurements.
+2. **HTTP polling.** A fallback for networks that block WebSockets. Keep the v1 frames, ordering, resume rules and queue limits. Specify how silence is detected and how requests reach the process that has the room. Measure the effect on latency and on the shared clock, and show a lower confidence where it applies.
+3. **Raw TCP.** For devices and programs without a WebSocket library. Specify how frames are delimited, size limits before parsing, TLS, and how a client finds the port. Discovery stays on HTTP unless a client shows that it cannot.
+
+Put each behind the transport adapter and leave room logic alone. WebSockets with JSON stay the default, and existing clients keep working unchanged.
+
+**Gate** — The conformance and fault suites pass over every transport, also with participants on different ones in the same room. A client falls back to polling on a network that blocks WebSockets and keeps its seat. Older SDKs work next to new ones. Results state latency and overhead for each transport.
+
 ## Verification matrix
 
 These are proposed engineering targets for a declared test environment, not measured results. Store scenario definitions, seeds, commit, runtime, CPU, RAM, network limits and raw percentiles with each run.
@@ -141,6 +153,5 @@ Pilot one test event behind a per-session transport flag. Compare final totals, 
 - Before implementation, select repository location. Transport was [confirmed in M0](decisions/0001-transport.md).
 - Before publishing, verify control of the npm organization, choose a domain and select an open-source license.
 - Before private beta, validate recovery credential UX, data retention, threat model and practical limits.
-- After venue tests over WSS, consider an HTTP fallback for networks that block WebSockets. Add it behind the transport adapter only if a meaningful share of phones cannot connect. It must keep the v1 frames, ordering and resume rules. It is not planned for any current milestone.
 - Before audience launch, decide whether universal join routing or multiple regions are justified by pilots.
 - There will be bindings for platforms other than the web, and applications without any web page. Decided on 2027-01-01. Which platforms come first, and in which milestone, is open.
