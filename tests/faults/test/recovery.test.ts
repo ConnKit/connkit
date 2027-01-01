@@ -229,6 +229,109 @@ test("a room that is ended at any moment around the end of its relay is over at 
   }
 });
 
+/** Someone who joins, and how and when that ended. */
+function joiner(network: Network, code: string, device: Device) {
+  const end: { code?: string; at?: number; heard: () => boolean } = { heard: () => device.received.some(({ op }) => op === "welcome") };
+  const over = (error: ConnKitError) => void Object.assign(end, { code: error.code, at: network.clock.now() });
+  device.client<App>().join(code).then((player) => void player.onClose(over), over);
+  return end;
+}
+/** The relay process ends. An orderly one still answers for a moment, and only one with a disk keeps its rooms. */
+async function halt(network: Network, orderly: boolean) {
+  if (orderly) {
+    network.relay.stop();
+    await network.run(100);
+  }
+  network.crash();
+}
+const endings = (network: Network) => (network.store.durability === "disk" ? [true, false] : [false]);
+
+test("a room that is ended while its relay is down is over for someone who was still joining, soon after the restart", async () => {
+  const codes = { in: new Set<string>(), entering: new Set<string>() };
+  for (const down of [1_500, 5_000, 19_000]) {
+    for (let after = 0; after <= 120; after += 4) {
+      for (const orderly of endings(new Network())) {
+        const network = new Network({ seed: after + 1 });
+        const { room, heard } = await party(network, 0);
+        const phone = network.device({ up: 10, down: 10 });
+        const end = joiner(network, room.code, phone);
+        await network.run(after);
+        await halt(network, orderly);
+        const wasIn = end.heard();
+        await network.run(700);
+        room.close();
+        await network.run(down);
+        network.boot();
+        const restarted = network.clock.now();
+        await network.run(60_000);
+        const where = `${orderly ? "stopped" : "killed"} ${after} ms after the join, for ${down} ms`;
+        assert.ok(end.at !== undefined && end.at - restarted < 25_000, `${where}: ${end.code}`);
+        assert.equal(network.relay.stats.rooms, 0, where);
+        assert.ok(heard.filter((entry) => entry.startsWith("join")).length <= 1, where);
+        codes[wasIn ? "in" : "entering"].add(end.code!);
+      }
+    }
+  }
+  // Whoever was never let in only has a code, and no room has that any more.
+  assert.deepEqual([[...codes.in].sort(), [...codes.entering].sort()], [["CLOSED", "EXPIRED"], ["CLOSED", "NOT_FOUND"]]);
+});
+
+test("whatever a returning player has got to when the host's goodbye arrives, it hears of the end", async () => {
+  const stages = {
+    "before the request arrived": () => true,
+    "seated, with the welcome on its way": (_: Device, network: Network) => network.relay.metrics.timing.sockets === 2,
+    "welcomed, and not confirmed": (phone: Device) => phone.received.length > 0,
+    "confirmed": (phone: Device) => phone.received.some(({ op }) => op === "pong"),
+  };
+  const codes = new Map<string, Set<string>>();
+  for (const [stage, reached] of Object.entries(stages)) {
+    for (const orderly of endings(new Network())) {
+      // Milliseconds from the first request after the restart. The ticket takes 10, the socket 20, hello 10, the welcome 10.
+      for (const goodbye of ["before", 0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 60, 100, 3_000] as const) {
+        const network = new Network();
+        const { laptop, room } = await party(network, 0);
+        const phone = network.device({ up: 10, down: 10 });
+        const end = joiner(network, room.code, phone);
+        while (!reached(phone, network)) await network.run(1);
+        await halt(network, orderly);
+        const wasIn = end.heard();
+        laptop.reload(); // Its goodbye is sent below, to have it arrive at an exact moment.
+        const { resume } = laptop.received.findLast(({ op }) => op === "welcome");
+        await network.run(3_000);
+        network.boot();
+        let ended: number | undefined;
+        const sayGoodbye = () => {
+          const { relay } = network;
+          const granted = relay.resume(room.sessionId, resume);
+          assert.ok(granted.ok);
+          const host = relay.connect({ send: () => true, ping() {}, close() {}, abort() {} }, { host: true })!;
+          host.receive(JSON.stringify({ v: 1, op: "hello", ticket: granted.ticket }));
+          host.receive(JSON.stringify({ v: 1, op: "close", requestId: "r1" }));
+          ended = network.clock.now();
+        };
+        if (goodbye === "before") sayGoodbye();
+        else network.front = (_, text, relay) => {
+          network.front = (_, text, relay) => relay(text);
+          network.clock.after(goodbye, sayGoodbye);
+          return relay(text);
+        };
+        await network.run(60_000);
+        const where = `${stage}, ${orderly ? "stopped" : "killed"}, goodbye ${goodbye}`;
+        assert.ok(ended !== undefined && end.at !== undefined && end.at - ended < 15_000, `${where}: ${end.code}`);
+        assert.equal(network.relay.stats.rooms, 0, where);
+        assert.ok(new Set(phone.received.flatMap(({ op, id }) => (op === "welcome" ? [id] : []))).size <= 1, where);
+        const key = wasIn ? "in" : stage;
+        codes.set(key, (codes.get(key) ?? new Set()).add(end.code!));
+      }
+    }
+  }
+  assert.deepEqual(Object.fromEntries([...codes].map(([key, found]) => [key, [...found].sort()])), {
+    "before the request arrived": ["NOT_FOUND"],
+    "seated, with the welcome on its way": ["CLOSED", "NOT_FOUND"],
+    in: ["CLOSED", "EXPIRED"],
+  });
+});
+
 test("an end that vanishes in a dead connection is repeated without waiting for the relay to notice", async () => {
   const network = new Network();
   const { laptop, room } = await party(network, 1);
