@@ -89,7 +89,9 @@ Keep dependency direction toward protocol and core. The SDK cannot import server
 
 **Gate** — No overlapping accepted ownership in fault traces. Reconnect to a replacement node without re-entering codes. Demonstrate graceful shutdown and rollback. Publish measured recovery time and persistence boundaries.
 
-**Status** — Started. A running relay can take over named rooms that another process left in their shared store, with `Relay.restore`. Refusals say whether to retry, so that a server can add error codes, and `join` waits out a restart or a move without taking two seats, as [specified](specification.md#rules-fixed-in-m5). Both were tried with the SDK and the relay from before this change, each against the new other side. Deciding which process takes which rooms, and sending clients there, is still to be built. The managed service runs one process until then.
+**Status** — Started. A running relay can take over named rooms that another process left in their shared store, with `Relay.restore`. Refusals say whether to retry, so that a server can add error codes, and `join` waits out a restart or a move without taking two seats, as [specified](specification.md#rules-fixed-in-m5). Both were tried with the SDK and the relay from before this change, each against the new other side. In two hosted staging runs with five rooms each, a replacement node took over in 16.8 s and 16.3 s. The longest gaps in live messages were 23.8 s and 21.9 s. Every room resumed without re-entering codes and no room ended. The target is p95 within 30 s. Two runs are too few to estimate p95, and the observed times offer no guarantee.
+
+**Done** — Published [recovery times and persistence limits](results/m5.md). A node death or restart preserves committed room data. Live messages in flight, unacknowledged writes and unused host transfer codes are lost, and per-address limits start anew. If all nodes go down, rooms can resume from the database within their normal expiry. A restore from backup after database loss loses running rooms because backups exclude rooms.
 
 ## M6 — Commercial readiness
 
