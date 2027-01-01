@@ -78,7 +78,7 @@ The two rows about lost welcomes and queued presses matter most: one ejects a pl
 
 - **Setup** — `ws` is one package and one constructor. Colyseus needs core, schema, its WebSocket transport and Express, a `Server`, a room class, matchmaking lockdown and an install step that approves or skips the optional native MessagePack build.
 - **Ownership** — With `ws` we own about 70 more lines of relay code: ticket binding, grace timers, heartbeats and fencing. These are the parts the specification is most particular about. Colyseus frees us from them only where its rules match ours.
-- **Operation** — Both run as one process with no external service. Colyseus offers Redis-backed multi-process matchmaking. ConnKit's planned leases, epochs and fencing in PostgreSQL would still have to be built, so this saves little in M5. Its matchmaker is one per process.
+- **Operation** — Both run as one process with no external service. Colyseus offers Redis-backed multi-process matchmaking, with one matchmaker per process. ConnKit would still have to implement single ownership and room recovery, so this saves little in M5.
 - **Upgrades** — Colyseus' wire format would become part of ConnKit's compatibility promise to non-JavaScript clients.
 
 [Audience collections](../audience.md) do not change the choice. They are correlated control operations with an explicit acknowledgment after commit, which map directly to v1 frames. Colyseus has request and response messages, but with its own IDs and status codes. Neither was prototyped here.

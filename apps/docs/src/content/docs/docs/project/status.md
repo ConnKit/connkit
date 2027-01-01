@@ -39,6 +39,8 @@ Without a licence, the code is public but you have no general permission to use 
 
 Every result has its conditions and limits in [`docs/results`](https://github.com/ConnKit/connkit/tree/main/docs/results).
 
+In two managed service staging tests, all five rooms in each run resumed after a relay was stopped. The longest gaps in live messages were 23.8 s and 21.9 s. Two runs are too few to estimate the 95th percentile of recovery time. See the [M5 results](https://github.com/ConnKit/connkit/blob/main/docs/results/m5.md).
+
 ## What has not been tested
 
 | Not tested | What could differ |

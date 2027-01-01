@@ -234,8 +234,8 @@ These settle questions raised by [ADR 0001](decisions/0001-transport.md#resolve-
 
 **Ownership**
 
-- One process at a time serves a room, but rooms may move between processes that share a store. The managed service still runs a single process for all of them.
-- A process serves rooms under a lease of 15 s that it renews every 5 s. It stops by its own clock 2 s before the lease can run out, and checks that with every frame, so that also a suspended process stops. Another one takes over when the database says that the lease is over, and raises the epoch of every room it takes.
+- One process at a time serves a room. Rooms may move between processes that share a store.
+- A relay must stop accepting frames for a room when it loses ownership. This also applies when a suspended process returns. A replacement must establish ownership before it serves the room and must raise the room's epoch when it takes over.
 - A relay takes rooms from its store when it starts, and can be told to restore named rooms while it serves others. Either way members, groups, resume secrets, snapshots and collections stay, and the deadline for a missing host stays where it was. A room that was active gets the full time.
 - Restoring a room that the relay serves already changes nothing. A room whose deadline has passed is removed. The limit on rooms does not apply to restored ones. If another room there has the same code, that one keeps it: members of the restored room still resume, but nobody can join or take it over by code.
 - Resuming at a relay that does not have the room gives EXPIRED, which is final, and joining there gives NOT_FOUND. Whoever moves rooms has to hold such requests back, or [refuse them as retryable](#rules-fixed-in-m5), until the room has arrived.
@@ -243,7 +243,7 @@ These settle questions raised by [ADR 0001](decisions/0001-transport.md#resolve-
 **Limits and tenants**
 
 - An application belongs to one organization and starts closed. Its *plan* is a hard limit that the operator sets. Its *policy* is set by the owner and can only lower that.
-- The limits on rooms hold for any number of simultaneous requests, because they are checked in the transaction that creates the room. Delivered bytes are counted in memory, so the monthly limit can be passed by what is already queued for sockets. A frame counts when a socket's queue takes it, even if the client then disappears. Usage belongs to the UTC day in which it happens.
+- The limits on rooms hold for any number of simultaneous requests. Delivered bytes count as soon as a frame is queued for delivery, even if the client then disappears. Bytes already queued may take usage over the monthly limit. Usage belongs to the UTC day in which it happens.
 - If usage cannot be recorded for 10 min, no new rooms are created. Running ones go on.
 - An application or key of someone else answers like one that does not exist.
 
@@ -319,7 +319,7 @@ RTT/2 assumes symmetric paths. Unequal routes, delayed replies and client manipu
 
 ## 6. Recovery and durable state
 
-Store public snapshots separately from private host checkpoints. Each record includes session, kind, revision, host generation, application schema version, saved time and opaque JSON. Replace atomically with expected revision. Serialize checkpoint writes with authority changes. Acknowledge only after the configured store commits. Advertise memory-only durability explicitly. Use SQLite for persistent LAN mode and PostgreSQL for hosted durable records.
+Store public snapshots separately from private host checkpoints. Each record includes session, kind, revision, host generation, application schema version, saved time and opaque JSON. Replace atomically with expected revision. Serialize checkpoint writes with authority changes. Acknowledge only after the configured store commits. Advertise memory-only durability explicitly. Use SQLite for persistent LAN mode.
 
 Issue a separate revocable recovery credential to the creator on opt-in. An operator can provision it on a second device through a single-use grant. The participant QR must never contain recovery authority. No automatic promotion. An active host must approve a transfer unless an explicit privileged takeover policy is enabled.
 
@@ -332,30 +332,19 @@ Recovery can lose actions since the last checkpoint. For consequential results c
 | Component | Local / open source | Managed service |
 | --- | --- | --- |
 | SDK, React adapter, protocol, fixtures | Same artifacts | Same artifacts |
-| HTTP discovery and relay | One process, optional static directory | Stateless API plus regional relay pools |
-| Metadata and snapshots | Memory or SQLite | PostgreSQL |
-| Discovery acceleration | In-process index | Redis cache and node health |
-| Operations | CLI and local metrics | Tenant dashboard, quotas, billing, orchestration |
+| HTTP discovery and relay | One process, optional static directory | Connect over the internet, with app assets served separately |
+| Metadata and snapshots | Memory or SQLite | Confirmed durable state survives a restart |
+| Administration | CLI and local metrics | Application settings, quotas and usage |
 
 For LAN, serve host and participant assets at separate paths on the same origin as discovery. Derive the socket scheme from the page. Print a reachable LAN URL and participant QR. Bind externally only by explicit configuration. Ship assets locally with no cloud dependency. Test access point isolation, device permissions, captive portals and WAN loss. Use trusted HTTPS/WSS for sensitive deployments. Plain HTTP on an isolated test LAN exposes credentials and limits browser features. Never downgrade cloud connections automatically.
 
-### Managed data model
+### Room ownership and recovery
 
-| Record | Key and invariants |
-| --- | --- |
-| organization, application | Tenant ownership, public app ID, policy version, allowed origins, plan |
-| code_slot | Unique (appId, code), optional reservation owner, nullable current session |
-| session | Session ID, status, owner node, owner epoch, lease deadline, host generation, recovery deadline, capacity |
-| member | Session and participant ID, resume verifier, expiry, revocation, connection version |
-| grant | Purpose, session, generation, verifier, expiry, consumed time |
-| snapshot | Session and kind, revision, schema, generation, data, saved time |
-| usage_bucket | Tenant, app, node, boot ID, interval and sequence, deduplicated counters |
+Room codes are unique within an application. Access to a reserved code requires authorization. Resume credentials apply only to their own room and member. A grant is valid only for its intended purpose and generation, and expires if unused. See [Recovery and durable state](#6-recovery-and-durable-state) for snapshot requirements.
 
-Choose the least-loaded eligible node in a region near the venue or host. Allocate the code and session transactionally. Cache directory entries with epochs. Direct all sockets in a standard room to its owner. Keep ordinary messages in memory. Redis is disposable. Never use a stale cache entry as proof of authority.
+Direct all sockets in a standard room to its owner. Only one relay may accept actions for a room. When ownership cannot be established, pause the room. Verify that this holds through clock drift, delays and process suspension. A host can take over through the current owner or wait for a replacement to take ownership.
 
-Use one transactional authority for ownership and generation, initially PostgreSQL. Renew a proposed 15 s lease every 5 s. A node must stop forwarding before its conservative local deadline if renewal fails, including after process suspension. Check expiry on dispatch. A replacement waits for authoritative expiry, then increments the epoch transactionally. Bound clock drift and renewal delay in testing. If safety cannot be established, pause. Route adoption through the current owner or wait for fencing. No concurrent owners may accept gameplay.
-
-On owner loss, rediscover, reconnect and rebuild membership from credentials and durable records. Reset clock epoch. Groups come from the store. The host republishes snapshots before ready. Do not replay pending inputs. During rolling deploys stop new allocations, drain existing rooms and force a controlled resync only at a declared deadline. API loss may block new joins. Database loss eventually pauses rooms when leases expire.
+On owner loss, clients rediscover and reconnect. Membership and groups are restored from durable state, and the clock starts a new epoch. The host republishes snapshots before ready. Pending inputs are dropped. During updates, existing rooms can move and resync. New joins can be delayed when discovery is unavailable.
 
 ### Audience profile
 
@@ -369,4 +358,4 @@ Public IDs ship in static bundles. Public creation is explicitly enabled per app
 
 Use short-lived, single-use tickets and purpose-bound credentials from standard libraries. Rotate resume secrets on successful rebind with idempotent retry handling. Revoke prior sockets. Keep host credentials out of shared storage by default. Apply creation, lookup, connection, input and egress limits per tenant and session. Account for venue NAT when setting IP limits. Do not log raw codes, credentials, message contents or private snapshots.
 
-Measure allocation and join latency, reconnect success, relay processing percentiles, queued bytes, event loop lag, lease renewals, snapshot failures, clock uncertainty and egress. Avoid participant IDs as metric labels. Meter connection seconds, peak concurrency, accepted messages and delivered bytes. Persist usage batches locally until acknowledged, deduplicate on ingest and reconcile before charging. If metering fails, alert and cap new allocations according to policy. Preserve running events where safe. Final pricing, retention periods, license and commercial SLA remain open.
+Measure allocation and join latency, reconnect success, relay processing percentiles, queued bytes, event loop lag, snapshot failures, clock uncertainty and egress. Avoid participant IDs as metric labels. Meter connection seconds, peak concurrency, accepted messages and delivered bytes. Count each usage record once and reconcile totals before charging. When metering is unavailable, limit new rooms according to policy and preserve running events where safe. Final pricing, retention periods, license and commercial SLA remain open.

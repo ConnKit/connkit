@@ -91,9 +91,9 @@ Proposed limits for load tests are eight simultaneous collections per room, 64 c
 
 ## Storage decision
 
-Start with one room owner and a collection store interface. Use memory for development, SQLite transactions for persistent LAN and PostgreSQL for the first durable hosted implementation. Store definitions, unique receipts, choice counts and ordered payload rows separately from host checkpoints. Index payloads by session, collection and commit sequence. A single serialized writer can batch admissions into bounded transactions. Assign sequence in commit order to prevent cursor gaps. Compare batch sizes against acknowledgment latency.
+Start with one room owner and a collection store interface. Use memory for development and SQLite transactions for persistent LAN use. A durable store must persist definitions, unique receipts, choice counts and ordered payloads separately from host checkpoints. Index payloads by session, collection and commit sequence. A single serialized writer can batch admissions into bounded transactions. Assign sequence in commit order to prevent cursor gaps. Compare batch sizes against acknowledgment latency.
 
-Redis is a reasonable option for short-lived high-volume collections if benchmarks justify it. Keep collection keys in one cluster slot, use an atomic server-side operation for receipts and counters or ordered entries, and expire all related keys together. Do not rely on Pub/Sub for retained results. Do not promote the disposable discovery cache to the authoritative response store. A Redis-backed profile needs explicit eviction, durability, fencing and failover tests. Until it meets the promised recovery contract, keep durable receipts in the transactional store and use Redis only for rebuildable views. Final reads must bypass stale views.
+An in-memory store is an option for short-lived, high-volume collections if benchmarks justify it. Update receipts and their counts or ordered entries atomically, and expire related records together. Test eviction, durability, ownership and failover before using it for retained results. Keep durable receipts in the transactional store until the alternative meets the recovery contract. Final reads must bypass stale views.
 
 ## Scale experiment
 

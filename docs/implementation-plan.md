@@ -4,7 +4,7 @@
 
 ## Scope and repository boundary
 
-Leave LGS operational. Build the platform in a new workspace when implementation starts. Use pnpm, Turborepo and TypeScript with separate public artifacts and hosted services. Scope every npm package under `@connkit`. Publish `@connkit/sdk`, `@connkit/react`, `@connkit/protocol` and `@connkit/server` (local CLI). Keep internal packages private.
+Leave LGS operational. Build the platform in a new workspace when implementation starts. Use pnpm, Turborepo and TypeScript. Scope every npm package under `@connkit`. Publish `@connkit/sdk`, `@connkit/react`, `@connkit/protocol` and `@connkit/server` (local CLI). Keep implementation packages unpublished.
 
 | Location | Responsibility |
 | --- | --- |
@@ -15,11 +15,10 @@ Leave LGS operational. Build the platform in a new workspace when implementation
 | packages/store-sqlite | Persistence for the local relay. The memory store is part of `packages/core`, whose tests need one. |
 | apps/local | Open-source CLI, static assets, discovery and single relay |
 | examples/buzzer, voting, cards, suggestions | Independent static apps with no server modules |
-| packages/transport | HTTP discovery and WebSocket handling that the local and the managed server share. Internal. |
-| `ConnKit/hosted`, a private repository | Managed allocation, relay runtime, owner console, operator commands and accounting, in one process until M5 |
+| packages/transport | Shared HTTP discovery and WebSocket handling for relays. Internal. |
 | tests/conformance, faults, load | Cross-runtime fixtures, failure injection and reproducible traffic |
 
-Keep dependency direction toward protocol and core. The SDK cannot import server packages. Local builds must install and run without hosted code or credentials. The managed service is in a private repository that includes this one as a submodule.
+Keep dependency direction toward protocol and core. The SDK cannot import server packages. Local builds must install and run independently of the managed service.
 
 ## M0 — Validate the transport decision
 
@@ -72,10 +71,10 @@ Keep dependency direction toward protocol and core. The SDK cannot import server
 
 ## M4 — Managed private beta
 
-- Add PostgreSQL migrations, tenant ownership, application settings, policy editor, code reservations and scoped authorization. Provision single-node hosted discovery over TLS.
-- Implement hard creation and egress caps, public app mode, secret rotation, revocation and audit events. Test attempts to cross tenant and session boundaries. Add anonymous sandbox only after cost caps work.
-- Add durable usage batches, duplicate detection, daily rollups and a read-only dashboard. Run shadow invoices against synthetic known traffic. No payment collection.
-- Build deployment, backup restore, incident response, credential rotation and snapshot deletion runbooks. Document customer-visible data retention and limitations.
+- Support application settings, organization ownership, reserved codes and scoped access keys. Serve discovery over TLS.
+- Enforce room and delivered-data caps. Support public applications, access key rotation and revocation, and audit records. Verify isolation between organizations and rooms before opening an anonymous sandbox.
+- Show recorded usage by day and verify that sample invoices match known traffic. Payments are out of scope for the beta.
+- Document customer-visible data retention and limitations.
 
 **Gate** — Deploy two static apps on independent origins. Verify accounting isolation, concurrent same-code sessions, no private keys in bundles and bounded anonymous use. Restore a backup in staging.
 
@@ -83,15 +82,15 @@ Keep dependency direction toward protocol and core. The SDK cannot import server
 
 ## M5 — Multi-node operation
 
-- Add draining, health reporting, node selection, lease renewal, stale directory recovery and redirect-safe discovery. Start with two relays in one region. Add Redis only where measured lookup pressure warrants it.
-- Inject process kill, long pause, database outage, cache loss, stale routing and a partition between owner and authority. Verify old sockets cannot send after fencing. Track room downtime and lost uncommitted actions.
-- Exercise backward-compatible rolling upgrades with two adjacent SDK versions. Migrate schema additively, retain the old reader through rollback and remove obsolete fields in a later release.
+- Let a replacement relay resume rooms after a failure or an update. Test discovery while a room is moving.
+- Test process failure, long pauses, lost storage access and stale routing. Verify that only one relay can accept actions for a room. Track room downtime and lost uncommitted actions.
+- Exercise rolling upgrades and rollback with two adjacent SDK versions.
 
 **Gate** — No overlapping accepted ownership in fault traces. Reconnect to a replacement node without re-entering codes. Demonstrate graceful shutdown and rollback. Publish measured recovery time and persistence boundaries.
 
-**Status** — Started. A running relay can take over named rooms that another process left in their shared store, with `Relay.restore`. Refusals say whether to retry, so that a server can add error codes, and `join` waits out a restart or a move without taking two seats, as [specified](specification.md#rules-fixed-in-m5). Both were tried with the SDK and the relay from before this change, each against the new other side. In two hosted staging runs with five rooms each, a replacement node took over in 16.8 s and 16.3 s. The longest gaps in live messages were 23.8 s and 21.9 s. Every room resumed without re-entering codes and no room ended. The target is p95 within 30 s. Two runs are too few to estimate p95, and the observed times offer no guarantee.
+**Status** — Started. A running relay can take over named rooms that another process left in their shared store, with `Relay.restore`. Refusals say whether to retry, so that a server can add error codes, and `join` waits out a restart or a move without taking two seats, as [specified](specification.md#rules-fixed-in-m5). Both were tried with the SDK and the relay from before this change, each against the new other side. A relay node was killed in each of two runs on the managed service's staging environment, with five rooms per run. A replacement took over in 16.8 s and 16.3 s. The longest gaps in live messages were 23.8 s and 21.9 s. Every room resumed without re-entering codes and no room ended. The target is p95 within 30 s. Two runs are too few to estimate p95, and the observed times offer no guarantee.
 
-**Done** — Published [recovery times and persistence limits](results/m5.md). A node death or restart preserves committed room data. Live messages in flight, unacknowledged writes and unused host transfer codes are lost, and per-address limits start anew. If all nodes go down, rooms can resume from the database within their normal expiry. A restore from backup after database loss loses running rooms because backups exclude rooms.
+**Done** — Published [recovery times and persistence limits](results/m5.md). A node death or restart preserves committed room data. Live messages in flight, unacknowledged writes and unused host transfer codes are lost, and per-address limits start anew. If all nodes go down, rooms can resume within their normal expiry when the service returns with its stored data intact. Restoring from backup loses running rooms.
 
 ## M6 — Commercial readiness
 
