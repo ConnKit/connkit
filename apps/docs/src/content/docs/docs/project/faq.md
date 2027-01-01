@@ -49,7 +49,7 @@ With the managed service, yes: on any static web host whose origin is in the set
 
 ## Is it free?
 
-You can run the relay yourself without paying anybody. The code is [open source](/docs/project/licence/), and your app can have any licence. Prices for the managed service have not been published.
+You can run the relay yourself without paying anybody. The code is [open source](/docs/project/licence/), and your app can have any licence. The managed service is free during its beta, which is by invitation. Paid plans come later.
 
 ## How is it different from a WebSocket library?
 

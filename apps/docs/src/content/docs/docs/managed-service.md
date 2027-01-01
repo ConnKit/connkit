@@ -6,7 +6,7 @@ description: Use ConnKit's own relay instead of running one. What is different, 
 With the managed service your apps connect over the internet and you run no relay. The devices do not have to be on one network, and web pages can be published on any static host.
 
 :::note[Private beta]
-The service is in private beta. An application has to be set up for you, and sign-up is not open. Until you have one, [run your own relay](/docs/self-hosting/relay/). The same code works with both.
+The service is in private beta. It is free and by invitation, and an application has to be set up for you. Until you have one, [run your own relay](/docs/self-hosting/relay/). The same code works with both.
 :::
 
 The [live examples](/docs/examples/) use the service. Open one to try it on your own devices.
@@ -84,7 +84,7 @@ The connection is encrypted between each device and the service. It is not encry
 
 ## What is not settled
 
-Prices, limits and a promise about availability have not been published. For an event that must not fail, have a [relay on a laptop](/docs/self-hosting/local-network/) ready. [Project status](/docs/project/status/) says what has been tested.
+The beta is free. Its limits have not been published, and nothing is promised about availability. Paid plans come [later](/docs/project/roadmap/). For an event that must not fail, have a [relay on a laptop](/docs/self-hosting/local-network/) ready. [Project status](/docs/project/status/) says what has been tested.
 
 ## Next steps
 
