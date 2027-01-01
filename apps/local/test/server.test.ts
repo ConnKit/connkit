@@ -43,7 +43,7 @@ async function serve(t: TestContext, options: Partial<ServerOptions> = {}) {
 }
 
 test("discovery validates requests", async (t) => {
-  const { origin, post } = await serve(t);
+  const { server, origin, post } = await serve(t);
   const created = await post("/v1/apps/quiz/rooms", { maxPlayers: 5 });
   assert.equal(created.status, 200);
   assert.match(created.body.code, /^[2-9A-HJKMNP-TW-Z]{6}$/);
@@ -66,6 +66,12 @@ test("discovery validates requests", async (t) => {
   assert.deepEqual(await status(resume, {}), [400, "MALFORMED"]);
   assert.deepEqual(await status(resume, { credential: created.body.ticket }), [401, "INVALID_CREDENTIAL"]);
   assert.deepEqual(await status("/v1/sessions/unknown/resume", { credential: "x" }), [410, "EXPIRED"]);
+  const ended = server.relay.create("quiz");
+  assert.ok(ended.ok);
+  const host = server.relay.connect({ send: () => true, ping() {}, close() {}, abort() {} })!;
+  host.receive(JSON.stringify({ v: 1, op: "hello", ticket: ended.ticket }));
+  host.receive(JSON.stringify({ v: 1, op: "close", requestId: "r1" }));
+  assert.deepEqual(await status(`/v1/sessions/${ended.sessionId}/resume`, { credential: "x" }), [410, "CLOSED"]);
   assert.deepEqual(await status("/v1/sessions/a%2Fb/resume", { credential: "x" }), [404, "NOT_FOUND"]);
   assert.equal((await fetch(`${origin}/v1/apps/quiz/rooms`)).status, 405);
   // Whatever else an answer says, older clients go by its status and code.

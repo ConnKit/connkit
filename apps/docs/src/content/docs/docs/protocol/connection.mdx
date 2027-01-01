@@ -183,6 +183,6 @@ A lost connection confirms nothing, and neither does close code 1012: the relay 
 
 - An `ack` with your `requestId`.
 - A final reason from the table above, such as `CLOSED` or `KICKED`.
-- A final refusal to resume. `EXPIRED` means that the room has ended, `INVALID_CREDENTIAL` that the seat is gone.
+- A final refusal to resume. `CLOSED` or `EXPIRED` means that the room has ended, `INVALID_CREDENTIAL` that the seat is gone.
 
 `leave` and `close` are never refused by the rate limit. The SDK repeats them for up to 60 seconds. After that the seat or room ends when its time runs out.

@@ -199,9 +199,12 @@ It can take a while, so show that it is busy. For up to 30 s the SDK tries again
 
 It never takes two seats for one call. If a call fails and you call it again with the same code on the same client, it asks for the same seat. Two calls at the same time are two participants.
 
+`CLOSED` instead of `NOT_FOUND` tells the person that the code was not mistyped. The SDK knows that only if the relay gave it a seat or answered `HOST_AWAY` before.
+
 | Rejects | With | When |
 | --- | --- | --- |
 | At once | `NOT_FOUND` | No room has this code, or it cannot be a code |
+| | `CLOSED` | The code was right, but the room has ended since this call, or an earlier one that failed, found it |
 | | `FULL` | Every seat is taken. Retryable, since a seat may become free, but waiting for that is up to the person. |
 | | `KICKED` | The host removed this seat before the participant knew that it was in |
 | After up to 30 s | `HOST_AWAY` | The host is reconnecting, restoring or handing over |

@@ -106,7 +106,9 @@ If no seat is free, `app.join()` rejects at once with `FULL`. It does not wait, 
 | A relay that keeps rooms in memory is stopped | `CLOSED`, or `EXPIRED` for a device that comes back afterwards |
 | The allowance of an app on the managed service is used up | `LIMIT_REACHED` |
 
-A device that was offline when the room ended gets `EXPIRED` when it comes back, whatever the cause.
+A device that was offline when the room ended hears of it when it comes back. It gets `CLOSED` if the host ended the room, and `EXPIRED` in every other case. The relay remembers the last 256 rooms that were ended by their hosts, by session ID and only in memory. For older ones, and after a restart of the relay, the answer is `EXPIRED` too.
+
+`app.resume()` and `app.resumeHost()` resolve to `undefined` in all of these cases.
 
 With the room go its state, checkpoint, groups, answers and secrets. There is no archive. Export what you want to keep before you close the room.
 

@@ -69,6 +69,8 @@ const CLAIMS = 8;
 const RETIRED = 32;
 /** Keys of kicked members to remember. */
 const KICKED = 32;
+/** Rooms to remember that their hosts ended, by session ID. */
+const CLOSED = 256;
 /** Until the next attempt to store something that has already happened. */
 const RETRY_MS = 1_000;
 /** Shortest secret that a client may choose for itself: a claimant, the creator of a room, or someone who joins. */
@@ -187,6 +189,11 @@ export class Relay {
   readonly #grants = new Map<string, Grant>();
   /** Rooms that ended while the store may still have them, by app and code. */
   readonly #ending = new Map<string, string>();
+  /**
+   * Sessions whose hosts ended them, the latest last, to tell whoever comes back. Only in memory, and nothing else about
+   * them, so it cannot be told who is asking.
+   */
+  readonly #closed = new Set<string>();
   /** Refuses each socket that has not said hello yet. */
   readonly #strangers = new Set<(code: ErrorCode) => void>();
   readonly #delay = new Histogram();
@@ -281,6 +288,7 @@ export class Relay {
     const slot = key(app, code);
     if (!this.#codes.has(slot)) this.#codes.set(slot, session);
     this.#sessions.set(state.session, session);
+    this.#closed.delete(state.session); // It is back from another process, and may end in another way.
     return session;
   }
 
@@ -380,11 +388,17 @@ export class Relay {
     return (code && this.#codes.get(key(app, code))) || "NOT_FOUND";
   }
 
-  /** A new ticket for a member that proves it was there. It does not matter whether its old socket still looks alive. */
+  /**
+   * A new ticket for a member that proves it was there. It does not matter whether its old socket still looks alive. For
+   * a room that is not here, the answer is CLOSED if its host ended it here not long ago, and EXPIRED otherwise.
+   */
   resume(sessionId: string, secret: string): Result<Allocated> {
     const session = this.#sessions.get(sessionId);
-    // Rooms on disk are back when the relay is.
-    if (!session) return { ok: false, code: this.#stopped && this.#store.durability === "disk" ? "INTERNAL" : "EXPIRED" };
+    if (!session) {
+      // Rooms on disk are back when the relay is.
+      if (this.#stopped && this.#store.durability === "disk") return { ok: false, code: "INTERNAL" };
+      return { ok: false, code: this.#closed.has(sessionId) ? "CLOSED" : "EXPIRED" };
+    }
     const credential = this.#ids.digest(secret);
     const member = session.secrets.get(credential);
     if (member !== undefined) return this.#grant(session, member, credential);
@@ -874,7 +888,9 @@ export class Relay {
     const handedOver = state.generation !== before.generation;
     if ((state.status !== before.status || handedOver) && state.status !== "ended") this.#moved(session);
     // First, so that nobody hears that it is over before that is certain.
-    if (result.effects.some(({ type }) => type === "end")) this.#remove(session);
+    const end = result.effects.find((effect) => effect.type === "end");
+    if (end) this.#remove(session);
+    if (end?.code === "CLOSED") this.#recordClosed(state.session);
     // Whether this member gets a message to the group depends on what is being stored.
     if (event.type === "frame" && event.frame.op === "group" && state !== before) session.seats.get(event.frame.member)?.socket?.connection.fence();
     for (const effect of result.effects) {
@@ -944,6 +960,11 @@ export class Relay {
     this.#discard(authorityOf(session.state));
     this.#ending.set(slot, id);
     this.#store.settled(id, () => void (this.#ending.get(slot) === id && this.#ending.delete(slot)));
+  }
+
+  #recordClosed(id: string): void {
+    this.#closed.add(id);
+    if (this.#closed.size > CLOSED) this.#closed.delete(this.#closed.values().next().value!);
   }
 
   /** Until it worked. A room that has ended must not come back with the next process. */

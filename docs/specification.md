@@ -145,7 +145,7 @@ These settle questions raised by [ADR 0001](decisions/0001-transport.md#resolve-
 
 **Resume**
 
-- `welcome` carries `resume`, a secret for `POST /v1/sessions/{id}/resume` with body `{"credential": "…"}`. The answer is a new ticket. An unknown or ended session gives EXPIRED, a wrong secret INVALID_CREDENTIAL.
+- `welcome` carries `resume`, a secret for `POST /v1/sessions/{id}/resume` with body `{"credential": "…"}`. The answer is a new ticket. An unknown or ended session gives EXPIRED, or [CLOSED](#rules-fixed-in-m5) if its host ended it, and a wrong secret INVALID_CREDENTIAL.
 - Each welcome brings a new secret. The one used to get there keeps working until the client's next frame, so a lost welcome costs nothing. Clients must send a frame, normally `ping`, right after `welcome`.
 - A member has one unused ticket at a time. Tickets from a secret that has been replaced are refused. A refused ticket is temporary for a client. Only a refused secret is final.
 - A second socket for a member replaces the first at once, even if that one still looks alive. The old one gets REPLACED, which is terminal, so two tabs cannot take a seat from each other in turns.
@@ -276,6 +276,8 @@ These settle questions raised by [ADR 0001](decisions/0001-transport.md#resolve-
 **Coming back**
 
 - A client that resumes repeats the request after a retryable refusal, with the delays above and for as long as the page is open. A final one ends the membership, and the client forgets its secret. An answer that makes no sense, such as a login page with status 200, is not a refusal and ends nothing.
+- A resume for a room that its host ended gets CLOSED with status 410, which is final like EXPIRED. The relay remembers the session IDs of the last 256 such rooms, in memory and nothing else about them. Beyond that, after a restart, and for rooms that ended in any other way it says EXPIRED. Clients must accept both.
+- The relay cannot tell then whether the credential was ever good, so whoever knows the session ID, such as a member who was kicked, learns that the host ended the room. Session IDs are random and go only to those who were given a ticket. While the room runs, a wrong credential gets what it always did.
 - Creating and adopting are repeated up to three times if the relay cannot be reached or gives an INTERNAL or unknown retryable code. Other retryable codes, such as HOST_ACTIVE, go to the application. The client keeps its claim until a final refusal, because the claim may have won.
 
 **Ending a room or leaving it**
@@ -284,7 +286,7 @@ These settle questions raised by [ADR 0001](decisions/0001-transport.md#resolve-
 - Each of these confirms it:
   - `ack` with the `requestId` of the request.
   - A close reason or an `error` frame before the welcome that is final, such as CLOSED, KICKED or STALE_HOST. The exception is INVALID_CREDENTIAL before the welcome. It is about the ticket, so the client asks for another one.
-  - A final refusal to resume, such as EXPIRED after a room has ended, or INVALID_CREDENTIAL after a seat was given up. STALE_HOST means that another device runs the room, which is not this client's to end any more.
+  - A final refusal to resume, such as CLOSED or EXPIRED after a room has ended, or INVALID_CREDENTIAL after a seat was given up. STALE_HOST means that another device runs the room, which is not this client's to end any more.
 - A lost connection confirms nothing, whatever was sent before. Nor does close code 1012, with which a relay stops that keeps its rooms. It may not have read the request, or not have stored the end.
 - The `ack` to `close` follows the removal of the room from the store. If a store refuses that, the relay confirms the end anyway and tries the removal again while it runs.
 - The SDK does this in the background for up to 60 s, waiting up to 5 s for each answer. After that, or if the page goes away first, the room or seat ends with its grace period.
@@ -292,7 +294,8 @@ These settle questions raised by [ADR 0001](decisions/0001-transport.md#resolve-
 **Joining**
 
 - `POST /v1/apps/{app}/joins` takes an optional `key`, a new secret of 32 to 128 characters that the client makes up. The same key gets another ticket for the same seat until the client's first frame after its welcome, also while the host is away or after a restart with a disk store. After that it stands for somebody new. If the host kicks the member before that frame, the key gives KICKED, so that no client undoes it by trying again. A relay remembers the last 32 of these per room, in memory.
-- The key is also the first secret for `resume`. A client that has been given a `sessionId` uses that first. It posts the code again only after EXPIRED or INVALID_CREDENTIAL, which mean that it is not in the room.
+- The key is also the first secret for `resume`. A client that has been given a `sessionId` uses that first. It posts the code again only after EXPIRED, CLOSED or INVALID_CREDENTIAL, which mean that it is not in the room.
+- A join that gets NOT_FOUND after the same seat got a ticket or HOST_AWAY reports CLOSED, because the code was right and the room has ended since. This includes a later call for that seat. Nothing else proves the code: INTERNAL, BUSY, RATE_LIMITED and an unreachable relay say nothing about it, and FULL from a relay before M5 can be about sockets.
 - A relay that knows about keys answers with `keyed: true`. One from before M5 ignores the key. After such an answer the client must not repeat a join whose socket failed, unless the ticket was refused with INVALID_CREDENTIAL, because the host may see it already.
 - A seat is given up when its ticket runs out unused, with a key as without.
 - FULL as the answer to a join means that the room is full. It ends the join at once, with or without the flag. The flag is true, since a seat can become free and a button to try again makes sense, but nobody knows when.

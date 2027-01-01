@@ -73,8 +73,8 @@ Codes you can get in `onClose`: `CLOSED`, `EXPIRED`, `KICKED`, `REPLACED`, `STAL
 | `CODE_TAKEN` | No | Another room of this app has the code you asked for | Choose another, or let the relay choose |
 | `LIMIT_REACHED` | No | A managed application has used up its allowance. `connkit serve` does not send this. | See [Managed service](/docs/managed-service/) |
 | `STALE_CLOCK` | No | The relay's clock was reset between planning a `mark` and asking for it | Plan the time again from `clock.now()` |
-| `EXPIRED` | No | The room waited too long for its host, the relay restarted without `--data`, or the results of a collection have been deleted | Open or join a new room |
-| `CLOSED` | No | The host closed the room, or the relay was stopped without `--data` | Show that it is over |
+| `EXPIRED` | No | The room waited too long for its host, the relay restarted without `--data` or after the room had ended, or the results of a collection have been deleted | Open or join a new room |
+| `CLOSED` | No | The host closed the room, or the relay was stopped without `--data`. From `join`: the room was there, and is gone now. | Show that it is over |
 | `KICKED` | No | The host removed this participant | Show that. Joining again as someone new is possible. |
 | `FULL` | Yes | No space: seats, rooms, open collections, groups of a participant, or stored answers | Tell the person. Space may take long to become free. |
 | `BUSY` | Yes | The relay has no connection left to give | Try again shortly. `join` does so by itself. |

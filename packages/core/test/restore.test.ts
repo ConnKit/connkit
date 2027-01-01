@@ -259,3 +259,15 @@ test("a room that ended here, moved on and then expired is no longer located her
   assert.equal(s.relay.locate("quiz", r.code), undefined);
   assert.equal(database.load().length, 0);
 });
+
+test("a room that was ended here but lived on elsewhere ends in its own way once it is back", () => {
+  const world: World = { clock: new FakeClock(), ids: sequentialIds(), store: new MemoryStore() };
+  const [a, b] = [setup({ world }), setup({ world })];
+  const r = a.room(1);
+  b.relay.restore([r.sessionId]);
+  r.host.say({ op: "close", requestId: "c" }); // Too late: the room has another owner.
+  assert.equal(a.relay.restore([r.sessionId])[0]!.outcome, "restored");
+  assert.equal(typeof a.resume(r.sessionId, r.players[0]!), "object");
+  a.wait(GRACE);
+  assert.equal(a.resume(r.sessionId, r.players[0]!), "EXPIRED");
+});

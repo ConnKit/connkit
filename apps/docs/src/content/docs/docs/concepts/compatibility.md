@@ -34,7 +34,7 @@ If you write a client, follow the same rules. [Write a client](/docs/protocol/wr
 
 ## Older relays and clients
 
-Two additions are recent enough to matter if you run an older commit on one side.
+Three additions are recent enough to matter if you run an older commit on one side.
 
 **The `retryable` flag in HTTP refusals.** WebSocket errors have always had it. HTTP refusals did not at first.
 
@@ -46,6 +46,8 @@ Two additions are recent enough to matter if you run an older commit on one side
 Such an older relay also says `FULL` when it is only busy, for which there is the separate code `BUSY` now. `join()` then fails at once instead of waiting.
 
 **Join keys.** With a [join key](/docs/concepts/identity/#create-and-join-keys) the SDK can ask again for the same seat. A relay that knows them says `keyed: true` in its answer. If that is missing, the SDK does not repeat a join once it has tried to open the WebSocket, except when its ticket was too old. It could otherwise take two seats. So with an old relay, `join()` can fail where it would otherwise have tried again.
+
+**`CLOSED` for a device that comes back.** A relay tells it that the host has ended the room. An older relay says `EXPIRED`. Both are final, and every SDK stops at either.
 
 ## Changes of your own app
 

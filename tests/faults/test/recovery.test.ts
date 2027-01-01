@@ -272,8 +272,8 @@ test("a room that is ended while its relay is down is over for someone who was s
       }
     }
   }
-  // Whoever was never let in only has a code, and no room has that any more.
-  assert.deepEqual([[...codes.in].sort(), [...codes.entering].sort()], [["CLOSED", "EXPIRED"], ["CLOSED", "NOT_FOUND"]]);
+  // Whoever had no answer before the relay went down only has a code, and no room has that any more.
+  assert.deepEqual([[...codes.in].sort(), [...codes.entering].sort()], [["CLOSED"], ["CLOSED", "NOT_FOUND"]]);
 });
 
 test("whatever a returning player has got to when the host's goodbye arrives, it hears of the end", async () => {
@@ -326,9 +326,9 @@ test("whatever a returning player has got to when the host's goodbye arrives, it
     }
   }
   assert.deepEqual(Object.fromEntries([...codes].map(([key, found]) => [key, [...found].sort()])), {
-    "before the request arrived": ["NOT_FOUND"],
-    "seated, with the welcome on its way": ["CLOSED", "NOT_FOUND"],
-    in: ["CLOSED", "EXPIRED"],
+    "before the request arrived": ["CLOSED", "NOT_FOUND"],
+    "seated, with the welcome on its way": ["CLOSED"],
+    in: ["CLOSED"],
   });
 });
 
