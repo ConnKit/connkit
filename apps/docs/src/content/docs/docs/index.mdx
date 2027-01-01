@@ -1,0 +1,225 @@
+---
+title: Introduction
+description: What ConnKit is, what you can build with it, and what it leaves to your app.
+---
+
+import Sequence from "../../../components/Sequence.astro";
+
+ConnKit connects devices and the apps on them. One app opens a **room** and holds the logic. Every other app or device joins that room with a short code. A **relay** carries messages and shared state between them, so you write no server code.
+
+:::caution[Early development]
+ConnKit is not published to npm yet. You build it from the source repository. Names and limits can still change, and it has not been tested on real phones yet. See [Status](/docs/project/status/).
+:::
+
+## How it works
+
+The app that opened the room is the **host**. Every other app or device in it is a **participant**. Each of them has one connection, to the relay. Participants send inputs to the host, and the host decides what they mean and tells everyone the result.
+
+<Sequence
+  label="A phone changes the volume of a screen that another display also shows"
+  actors={["Phone", "Relay", "Host", "Display"]}
+  steps={[
+    [0, 1, "join with a code"],
+    [1, 2, "the phone joined"],
+    [0, 1, "input: louder"],
+    [1, 2, "input: louder, from the phone"],
+    [2, 2, "checks it, volume is now 60"],
+    [2, 1, "new state: 60"],
+    [1, 0, "state: 60"],
+    [1, 3, "state: 60"],
+  ]}
+/>
+
+The relay knows who is in the room, puts inputs in order and passes them on. It never runs your code, so the same relay serves every app. You run it with [one command](/docs/self-hosting/relay/) on your own computer, also without internet access. A [managed service](/docs/managed-service/) is in private beta.
+
+## Where it runs
+
+| Your app | What to use |
+| --- | --- |
+| Web pages, on phones, screens and laptops | The TypeScript SDK. Static files are enough, so you can publish them anywhere. |
+| A program without a page, such as a sensor or a headless host | The same SDK in [Node.js 24 or later](/docs/installation/#use-it-in-nodejs) |
+| Anything else | The open [protocol](/docs/protocol/overview/) of HTTP, WebSocket and JSON. You can [write a client](/docs/protocol/write-a-client/) for it. |
+
+Different kinds can share a room, because the relay treats all clients alike. Today there is one SDK. Bindings for other platforms are [planned](/docs/project/roadmap/).
+
+## What you can build
+
+| | Example | Start here |
+| --- | --- | --- |
+| **Remote control** | A phone changes slides, volume or lights on a screen | [Build a remote control](/docs/tutorials/remote-control/) |
+| **Screens in sync** | Displays in several rooms show the same announcement | [Keep screens in sync](/docs/tutorials/screens-in-sync/) |
+| **Shared state** | Several people edit one list and always see the same one | [Share a list](/docs/tutorials/shared-list/) |
+| **Device dashboards** | A program reads a sensor and every open dashboard shows the value | [Use it in Node.js](/docs/installation/#use-it-in-nodejs) |
+| **Live events** | An audience votes, asks questions or plays a quiz | [Build a buzzer](/docs/tutorials/buzzer/) |
+
+## What it does for you
+
+The code below belongs to one small app that runs in browsers. Host and participant create the same client, with types for everything they exchange:
+
+```ts title="shared.ts"
+import { createClient } from "@connkit/sdk";
+
+interface Show {
+  input: { volume: number }; // Participants to host
+  output: { alert: string; start: number }; // Host to participants
+  state: { slide: number }; // Everyone has the latest
+  checkpoint: { slide: number; notes: string }; // Only for hosts
+}
+export const app = createClient<Show>({ appId: "show", checkpoint: { schema: 1 } });
+```
+
+### Rooms and codes
+
+The host gets a code to show, and for web apps a link that contains it. Nobody has to sign in, and in a browser nobody installs anything.
+
+```ts title="host.ts"
+import { app } from "./shared";
+
+const room = await app.host();
+console.log(room.code, room.joinUrl("join/"));
+```
+
+```ts title="participant.ts"
+import { app } from "./shared";
+
+const code = new URLSearchParams(location.search).get("code") ?? "";
+const me = await app.join(code);
+```
+
+### Messages to the right device
+
+Send to one participant, to a group or to everyone. What you send to one participant is delivered to no other.
+
+```ts title="host.ts"
+
+room.on("volume", (player, volume) => {
+  if (volume > 80) player.send("alert", "That is too loud");
+});
+room.broadcast("alert", "We start in five minutes");
+```
+
+```ts title="participant.ts"
+
+me.on("alert", (text) => console.log(text));
+me.send("volume", 90);
+```
+
+More in [Messages](/docs/concepts/messages/) and [Private messages and groups](/docs/guides/groups/).
+
+### Shared state
+
+The relay keeps the latest public state. Everyone gets each change, and a device that joins late has the state as soon as it is in.
+
+```ts title="host.ts"
+
+await room.setState({ slide: 3 });
+```
+
+```ts title="participant.ts"
+
+const show = () => console.log("Slide", me.state?.slide);
+show(); // What was there on joining
+me.onState(show); // Every change after that
+```
+
+More in [State](/docs/concepts/state/).
+
+### Connections that come back
+
+A device that loses its connection reconnects by itself and keeps its place. After a reload in a browser, `resume` and `resumeHost` return the tab to its room. Messages sent in between are not repeated, so the host sends what still matters.
+
+```ts title="host.ts"
+
+room.onPresence((player, state) => {
+  if (state === "online") player.send("alert", "Welcome back");
+});
+```
+
+```ts title="participant.ts"
+
+me.onConnection((state) => console.log(state)); // "reconnecting", then "online"
+me.onHostChange((online) => console.log(online ? "Host is here" : "Host is away"));
+```
+
+More in [Reconnection](/docs/concepts/reconnection/).
+
+### Polls and written answers
+
+The relay collects the answers, counts votes and gives the host totals when it asks. A large audience does not flood the host, and answers are accepted while the host is away.
+
+```ts title="host.ts"
+
+const poll = await room.createPoll({ prompt: "Another song?", choices: ["Yes", "No"], durationMs: 60_000 });
+const soFar = await poll.results(); // Ask whenever you like
+console.log(soFar.counts);
+// And at the end: const { counts } = await poll.close();
+```
+
+```ts title="participant.ts"
+
+me.onCollection((question) => { // Also called again after a reconnect
+  if (question.kind !== "choice" || question.remaining === 0) return;
+  question.submit(question.choices[0]!).catch(console.error); // Resolves once the relay has stored it
+});
+```
+
+More in [Polls and collections](/docs/concepts/collections/).
+
+### One clock
+
+Every device can estimate the relay's time. Use it to start something at the same moment, or to compare when inputs arrived.
+
+```ts title="host.ts"
+
+room.broadcast("start", room.clock.now() + 3_000); // In three seconds
+```
+
+```ts title="participant.ts"
+
+me.on("start", (time) => {
+  me.clock.at(time, ({ lateMs }) => console.log(`Started ${lateMs} ms late`));
+});
+```
+
+More in [Time](/docs/concepts/time/).
+
+### A replacement for a lost host
+
+The host can save a checkpoint that participants cannot read. With a recovery code, a second device takes over the room, and everyone stays in it.
+
+```ts title="host.ts"
+
+await room.checkpoint({ slide: 3, notes: "Skip the demo" });
+const recovery = await room.recoveryCode(); // Keep it from participants
+```
+
+```ts title="second-host.ts"
+import { app } from "./shared";
+
+declare const code: string, recovery: string; // Typed in by a person
+
+const room = await app.adopt(code, recovery);
+const saved = await room.getCheckpoint();
+console.log("Continue at slide", saved?.data.slide);
+await room.ready(); // Participants can go on
+```
+
+More in [Take over a room](/docs/guides/take-over-a-room/).
+
+## What it is not
+
+- **Not peer to peer.** Every message goes through the relay. Participants cannot message each other directly either: one tells the host, and the host tells the other.
+- **Not a database.** A room and everything in it ends when the host closes it, or 15 minutes after the host disappeared on a local relay. Save what you want to keep yourself.
+- **Not a message queue.** `send` delivers now or not at all. What was sent during an outage is gone. State and poll answers are the exceptions, because the relay stores them.
+- **Not a game engine.** It has no physics, prediction or deterministic simulation. A participant may send 20 messages per second, which suits buttons and sliders better than a shooter.
+- **Not for voice, video or files.** Messages are JSON of up to 16 KiB.
+- **Not a judge over the host.** The host is trusted. It decides everything, sees all inputs and can remove people. Do not let someone host who should not have that power. [Security](/docs/guides/security/) says what this means in detail.
+
+If you need rules that no user can change, for example because money is involved, run them on a server of your own.
+
+## Next steps
+
+- [Quickstart](/docs/quickstart/): run a web example on your laptop and join it from a phone.
+- [Installation](/docs/installation/): add ConnKit to a project of your own.
+- [How it works](/docs/concepts/architecture/): what the host, the relay and the participants each do.
+- [Examples](/docs/examples/): four apps to try and read.

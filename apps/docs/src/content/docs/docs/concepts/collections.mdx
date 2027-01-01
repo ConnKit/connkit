@@ -1,0 +1,213 @@
+---
+title: Collections
+description: Polls and boxes, which the relay counts and stores so that the host does not have to hear every answer.
+---
+
+import Sequence from "../../../../components/Sequence.astro";
+
+A collection is a question to participants whose answers the relay keeps. There are two kinds:
+
+- A **poll** offers choices. Each participant picks one, and the relay counts.
+- A **box** takes answers of any form, such as a text or a drawing as JSON. The host reads them in pages.
+
+## Why the relay counts
+
+You could ask with a broadcast and have each participant reply with a message. That works, and for a buzzer it is the right way. But messages can be lost, they stop while the host is away, and a hundred of them arrive at once. A collection is different:
+
+| | Messages | Collection |
+| --- | --- | --- |
+| Lost connection while answering | The answer may be gone | The SDK sends it again, and it counts once |
+| Host is away | Refused | Accepted |
+| Restart or takeover of the host | Your app has to have saved the answers | The relay still has them |
+| Traffic to the host | One message for each answer | Nothing until the host asks. Then one reply for a poll, whatever the number of votes. |
+| Somebody votes twice | Your code has to notice | Refused by the relay |
+| Who was first | `timing` tells | Not meant for that. Use messages. |
+
+## Ask and answer
+
+The host in this example can run anywhere. The participant draws buttons in a web page.
+
+```ts title="host.ts"
+import { createClient } from "@connkit/sdk";
+
+const app = createClient({ appId: "townhall" });
+const room = await app.host({ code: "GALA42" });
+declare function show(counts: Readonly<Record<string, number>>): void;
+
+const poll = await room.createPoll({
+  prompt: { title: "Where do we meet next?" },
+  choices: ["Park", "Library", "Online"],
+  durationMs: 60_000,
+});
+
+await new Promise((resolve) => setTimeout(resolve, 20_000)); // Give people time to answer.
+const soFar = await poll.results(); // Asks the relay, as often as you like.
+show(soFar.counts); // { Park: 3, Library: 0, Online: 1 }
+
+const result = await poll.close(); // Final. Without it the poll closes after its 60 seconds.
+show(result.counts);
+```
+
+```ts title="participant.ts"
+import { createClient, type Question } from "@connkit/sdk";
+
+const app = createClient({ appId: "townhall" });
+const player = await app.join("GALA42");
+
+player.onCollection((question) => {
+  document.getElementById(question.id)?.remove();
+  document.body.append(render(question));
+});
+player.onCollectionEnd((question) => document.getElementById(question.id)?.remove());
+
+function render(question: Question): HTMLElement {
+  const view = document.createElement("div");
+  view.id = question.id;
+  for (const choice of question.choices) {
+    const button = document.createElement("button");
+    const chosen = question.submitted.some((receipt) => receipt.choice === choice); // Also after a reload
+    button.textContent = chosen ? `${choice} ✓` : choice;
+    button.disabled = question.remaining === 0;
+    button.onclick = async () => {
+      try {
+        await question.submit(choice);
+        view.replaceWith(render(question));
+      } catch (error) {
+        button.textContent = (error as Error).message;
+      }
+    };
+    view.append(button);
+  }
+  return view;
+}
+```
+
+`prompt` is yours. The relay passes it on without reading it.
+
+## Life of a collection
+
+| State | How it gets there | Answers | Results |
+| --- | --- | --- | --- |
+| Open | `createPoll` or `createCollection` | Accepted | So far |
+| Closed | `close()`, or `durationMs` has passed | `COLLECTION_CLOSED` | Final |
+| Expired | 30 minutes after it closed | `EXPIRED` | Deleted |
+
+A closed collection cannot be opened again. Create another one for the next round.
+
+`close()` is a clean cut. Every answer that a participant got a confirmation for is in the final result, and none can follow.
+
+The deadline is the relay's, not that of a timer in your app, so a poll ends on time even if the host is away. `question.closesAt` is in [relay time](/docs/concepts/time/), which you can use for a countdown. `room.onCollectionClosed` tells the host when the time ran out. It is not called after your own `close()`, nor for what happened while the host was disconnected.
+
+Participants learn of a collection from `onCollection`. It is also called for those that are already open when they join, and again after each reconnect, with the same object. So draw the question each time instead of adding another one.
+
+## Who may answer
+
+`target` is `"all"` unless you set it:
+
+| `target` | Who may answer |
+| --- | --- |
+| `"all"` | Everyone in the room, also those who join later |
+| `{ group: "jury" }` | Whoever is in the group at the moment of answering |
+| `{ member: player.id }` | One participant |
+
+If a participant enters the group while the poll is open, it gets the question. If it is taken out, `onCollectionEnd` is called with `revoked`, and it can no longer answer. Answers that were accepted before still count.
+
+Participants are not told how many others have answered, nor for whom the question is. Send them the results if they should see them.
+
+## Every answer counts once
+
+<Sequence
+  label="A vote whose confirmation is lost"
+  actors={["Participant", "Relay", "Host"]}
+  steps={[
+    [0, 1, "submit, ID a1: Park"],
+    [1, 1, "stores a1, counts 1"],
+    [1, 1, "the connection is lost before the receipt arrives"],
+    [0, 1, "reconnects, submits a1 again"],
+    [1, 1, "knows a1, still counts 1"],
+    [1, 0, "receipt for a1"],
+    [2, 1, "results?"],
+    [1, 2, "Park: 1"],
+  ]}
+/>
+
+`question.submit()` resolves once the relay has stored the answer. The SDK gives each call an ID. If the connection breaks it sends the same ID again, and the relay answers with the receipt it has already.
+
+This covers one call of `submit()`. A second call is a second answer. In a poll, and in a box whose limit is used up, it rejects with `ALREADY_SUBMITTED`. An answer cannot be changed or withdrawn.
+
+If the app is restarted, or its web page reloaded, before the receipt arrives, look at `question.submitted`. It lists what the relay has from this participant.
+
+"Once" is about a seat, not a person. Someone who joins again, for example in another browser, can vote again. ConnKit cannot tell people apart.
+
+## Read a box
+
+```ts title="ideas.ts"
+import { createClient } from "@connkit/sdk";
+
+const app = createClient({ appId: "townhall" });
+const room = await app.host();
+const ideas = new Map<string, { memberId: string; text: string }>();
+
+const box = await room.createCollection({
+  prompt: "What should we change?",
+  durationMs: 5 * 60_000,
+  maxBytes: 500,
+  maxPerMember: 3,
+});
+
+let cursor: string | undefined;
+async function refresh() {
+  for await (const page of box.pages(cursor === undefined ? {} : { after: cursor })) {
+    for (const { id, memberId, data } of page.items) {
+      if (typeof data === "string") ideas.set(id, { memberId, text: data });
+    }
+    cursor = page.next;
+  }
+}
+document.querySelector("#refresh")!.addEventListener("click", () => void refresh());
+```
+
+- Answers come in the order in which they were stored. Reading deletes nothing, and you can read while the box is open.
+- `next` is a cursor behind the last answer of the page. Pass it as `after` to go on from there, also after a restart of the host. Each answer has an `id` that is unique in the box, so reading a page twice does no harm if you save by `id`.
+- `pages()` ends at what existed when it began, even while more answers arrive. To have them all, close the box first and then read.
+- `box.count()` asks only for the number.
+
+Check what you read. The relay limits the size of an answer, not its content, and [`validate`](/docs/guides/validate-data/) functions are not applied to it.
+
+The host cannot find out who chose what in a poll. The relay does store it, to count everyone once. If your app needs to know, use a box.
+
+## After a restart or takeover
+
+Collections belong to the room, not to the app that opened them. The next host finds them again:
+
+```ts
+for (const { id, kind, closed } of await room.collections.list()) {
+  const collection = await room.collections.get(id); // A Poll or a Box, by kind
+}
+```
+
+Save the IDs in your [checkpoint](/docs/concepts/state/#checkpoints) with what they are about, and the cursor of a box next to the answers that you have processed.
+
+Whether answers survive a restart of the relay depends on [how it stores rooms](/docs/concepts/state/#what-a-confirmation-is-worth).
+
+## Limits
+
+| | |
+| --- | --- |
+| Open at the same time in one room | 8 |
+| In the life of a room | 1,000 |
+| Duration | 24 hours |
+| Prompt | 4 KiB of JSON |
+| Choices of a poll | 64, with 64 bytes each |
+| One answer in a box | 2 KiB of JSON, 1 KiB unless you set `maxBytes` |
+| Answers of one participant in a box | 100, 1 unless you set `maxPerMember` |
+| One page | 100 answers or 64 KiB, 50 answers unless you set `limit` |
+| Answers stored in one room | 16 MiB, with 128 bytes added for each |
+
+`FULL` tells that one of the limits of a room is reached. Deleting expired answers makes space, but does not give back any of the 1,000.
+
+## Next steps
+
+- [Polls and answers](/docs/guides/polls-and-answers/) has recipes for common cases.
+- [Collections reference](/docs/reference/collections/) lists every method.
+- [Messages](/docs/concepts/messages/) is the better fit for a buzzer.

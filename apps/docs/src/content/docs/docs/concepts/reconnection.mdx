@@ -1,0 +1,215 @@
+---
+title: Reconnection
+description: How ConnKit notices a lost connection, brings a device back to its place, and what your app has to do.
+---
+
+import Sequence from "../../../../components/Sequence.astro";
+
+Phones lock, Wi-Fi drops, programs restart and people reload web pages. ConnKit keeps the place of a device in its room and brings it back as the same participant or host. It does not bring back the messages that the device missed, nor what your app kept in memory.
+
+There are three cases:
+
+| What happened | What the SDK does | What your app does |
+| --- | --- | --- |
+| The connection was lost, the app still runs | Reconnects by itself. Room object, listeners and ID stay. | Exchanges the current state again |
+| The app was restarted, or its web page reloaded | Offers the way back with `resume()` or `resumeHost()` | Calls it before `join()` or `host()` |
+| The host's device is gone | Lets another device take over with `adopt()` | Restores the last checkpoint and calls `ready()` |
+
+## How a loss is noticed
+
+Neither a browser nor Node.js reliably reports a dead connection. The SDK therefore sends a ping about every 2 seconds, and the relay one every 10 seconds.
+
+| Who notices | How | After |
+| --- | --- | --- |
+| The SDK | The socket was closed | At once |
+| The SDK | Nothing arrived for 4 seconds after a ping | 4 to 6 seconds |
+| The SDK, in a browser | The page came back to the foreground, or the network changed. The SDK asks at once. | 2 seconds without an answer |
+| The relay | The socket was closed | At once |
+| The relay | Nothing arrived, not even the answer to a ping | 30 seconds |
+
+So a phone that loses its Wi-Fi knows before the host does. Often it is back before the relay has noticed anything. Then the host gets `onPresence` with `online`, and no `disconnected` before it.
+
+## How it comes back
+
+<Sequence
+  label="A participant loses its connection and returns"
+  actors={["Participant", "Relay", "Host"]}
+  steps={[
+    [0, 0, "no answer for 4 s: reconnecting"],
+    [2, 1, "broadcast, which the participant misses"],
+    [0, 1, "HTTP: resume with the secret"],
+    [1, 0, "a new ticket"],
+    [0, 1, "WebSocket: hello with the ticket"],
+    [1, 0, "welcome: same ID, state, open polls, next secret"],
+    [0, 0, "online"],
+    [1, 2, "presence: online"],
+    [2, 1, "current state for this participant"],
+    [1, 0, "message"],
+  ]}
+/>
+
+After a loss the SDK waits for a moment and tries again, for as long as the app runs. The wait doubles from 250 ms to at most 8 seconds. Half of each wait is random, so that a full room does not come back at the same instant. An attempt that gets no answer is given up after 2.5 seconds, later ones after 5. In a browser it also tries at once when the page comes to the foreground or the network changes.
+
+It stops only when the relay says that there is nothing to return to. Then `onClose` is called with the reason. See [Refusals and errors](/docs/concepts/refusals/).
+
+## Time limits
+
+| What | How long | What happens then |
+| --- | --- | --- |
+| Seat of a disconnected participant | 90 seconds | The seat is free. The host gets `onLeave`, and the device `onClose` when it returns. |
+| Room without a host that is ready | 15 minutes | The room ends with `EXPIRED` |
+| Host that is connected and has not called `ready()` | 2 minutes | Another device may take over |
+| Code from `transfer()` | 5 minutes | It no longer works |
+| `join()` that cannot get in yet | 20 seconds | It rejects with the last reason |
+| `close()` and `leave()` without a confirmation | 60 seconds | The SDK gives up. The limits above apply. |
+
+The 90 seconds do not run out while the host is away, since the whole venue may be offline. When a host is ready again after an outage, every participant who is still missing gets the full 90 seconds.
+
+These are the values of the `connkit` command. Its command line has no options for them.
+
+## What is lost
+
+- Messages that either side sent while one of them was away. `send` returns `DISCONNECTED` or `PAUSED` then, and nothing is queued.
+- Messages that were on their way when the connection broke, although `send` returned `SENT`.
+- Operations that reject with `DISCONNECTED`. [Messages](/docs/concepts/messages/#what-is-confirmed-by-itself) lists which ones the SDK repeats.
+
+What is not lost: the seat and the ID, groups, the public state, the checkpoint, and polls with their answers.
+
+## What your app has to do
+
+The two examples are for a browser. The calls are the same elsewhere, with `endpoint` and `store` set.
+
+On the host, treat `online` as "this device may have missed something":
+
+```ts title="host.ts"
+import { createClient, type Player } from "@connkit/sdk";
+
+interface Cards {
+  input: { play: { card: string } };
+  output: { hand: string[] };
+  state: { turn: string };
+  checkpoint: { hands: Record<string, string[]>; turn: string };
+}
+const app = createClient<Cards>({ appId: "cards", checkpoint: { schema: 1 } });
+declare function banner(text: string): void;
+
+let game: Cards["checkpoint"] = { hands: {}, turn: "" };
+const deal = (player: Player<Cards>) => void player.send("hand", game.hands[player.id] ?? []);
+
+const returning = await app.resumeHost();
+const room = returning ?? (await app.host());
+
+// Listeners first, before any other await.
+room.onJoin(deal);
+room.onPresence((player, state) => state === "online" && deal(player));
+room.onConnection((state) => {
+  banner(state === "online" ? "" : "Reconnecting…");
+  if (state === "online") for (const player of room.players.values()) deal(player);
+});
+room.onClose((error) => banner(error.message));
+
+if (returning) {
+  const saved = await room.getCheckpoint();
+  if (saved) game = saved.data;
+  for (const player of room.players.values()) deal(player);
+  await room.setState({ turn: game.turn });
+  await room.ready({ restart: !saved });
+}
+```
+
+On a participant, show both outages, your own and the host's:
+
+```ts title="player.ts"
+import { createClient, type Participant } from "@connkit/sdk";
+
+const app = createClient({ appId: "cards" });
+declare function banner(text: string): void;
+
+const code = new URLSearchParams(location.search).get("code") ?? "";
+const player: Participant = (await app.resume(code)) ?? (await app.join(code));
+
+const show = () => banner(!player.connected ? "Reconnecting…" : !player.hostOnline ? "Waiting for the host…" : "");
+player.onConnection(show);
+player.onHostChange(show);
+player.onClose((error) => banner(error.message));
+show();
+```
+
+The public state and open polls need no code for this. They arrive with the `welcome`, and `onState` and `onCollection` tell you.
+
+## After a reload or restart
+
+When an app ends, so does all that it knew. To return to its seat, the next run needs the room and the latest secret. The SDK keeps both in a store, one entry for each role in an app. In a browser that is `sessionStorage`, so a reload needs no setup. Elsewhere there is none until you [pass one](#a-store-of-your-own).
+
+- `app.resume(code?)` returns the participant, or `undefined` if there is nothing to return to. Pass the code if you know which room the person wants, for example from the link that opened a web page. Otherwise a device that was in another room before would return to that one.
+- `app.resumeHost()` does the same for a host.
+
+If one of them **rejects**, the relay could not be reached or the room has another host. That is not the same as `undefined`. Do not go on to `join()` or `host()` then, or the person ends up with a second seat or a second room. Offer to try again:
+
+```ts
+try {
+  return (await app.resume(code)) ?? (await app.join(code));
+} catch (error) {
+  showRetry(error); // error.retryable says whether a button makes sense.
+}
+```
+
+Neither of them waits for an unreachable relay, unlike `join()` and the reconnecting of a running app.
+
+In a browser, `sessionStorage` belongs to one tab and is gone when the tab is closed. Someone who closes the tab and scans the code again is a new participant. To change that, pass `store: localStorage`. Then all tabs of a browser share one seat, and the last one to open takes it.
+
+### A store of your own
+
+Outside a browser there is no `sessionStorage`, and `resume()` and `resumeHost()` return `undefined` unless you pass a `store`. It needs three synchronous methods. This one is for a host without a screen that should find its room after a restart:
+
+```ts title="headless-host.ts"
+import { createClient, type SessionStore } from "@connkit/sdk";
+
+interface Climate {
+  input: { reading: { celsius: number } };
+  output: object;
+}
+/** For example with readFileSync, writeFileSync and rmSync from node:fs. `read` returns null if there is no file. */
+declare const file: { read(): string | null; write(text: string): void; remove(): void };
+
+// Enough for one client that is only ever a host. Keep an entry for each key otherwise.
+const store: SessionStore = {
+  getItem: () => file.read(),
+  setItem: (_key, value) => file.write(value),
+  removeItem: () => file.remove(),
+};
+
+const app = createClient<Climate>({ appId: "climate", endpoint: "http://192.168.1.5:4000", store });
+const returning = await app.resumeHost();
+const room = returning ?? (await app.host({ code: "GREENHOUSE" }));
+room.on("reading", (player, { celsius }) => console.log(player.id, celsius));
+if (returning) await room.ready({ restart: true }); // This host has nothing to restore.
+```
+
+The stored text contains a secret with which anyone can take the seat. Make the file readable only for the user that runs the program, and give each program its own.
+
+## The host calls ready
+
+While the host is away, the room is suspended: participants stay connected, `player.hostOnline` is false, `send` returns `PAUSED` and nobody can join. Answers to open polls are still accepted.
+
+When a host is back, the relay does not resume at once. The app may have lost its memory, and input should not reach a host that does not know what it is about. The room is `restoring` until the host calls `ready()`.
+
+| How the host came back | Who calls `ready()` |
+| --- | --- |
+| The connection was lost and the host was ready before | The SDK, right after `onConnection` has reported `online`. Messages that you send in that listener reach participants before they can send input again. |
+| `app.resumeHost()` after a reload or restart | Your app, after it has restored its state |
+| `app.adopt()` on another device | Your app, after it has restored its state |
+
+`ready()` rejects with `NOT_RESTORED` unless `getCheckpoint()` has returned something. This protects participants from a host that starts at zero by accident. Pass `{ restart: true }` if that is what you want.
+
+## One seat, one connection
+
+A seat has one connection at a time. If a second app instance returns to the same seat, it gets it at once, and the first one gets `REPLACED` in `onClose`. In a browser that happens when someone duplicates a tab, because browsers copy `sessionStorage`. In Node.js it happens when two programs use the same `store`.
+
+`REPLACED` is final for the one that gets it. If it tried to come back, the two would take the seat from each other forever. Show that the room is open elsewhere.
+
+## Next steps
+
+- [Handle disconnects](/docs/guides/handle-disconnects/) applies this step by step.
+- [Take over a room](/docs/guides/take-over-a-room/) covers the loss of the host's device.
+- [Identity and secrets](/docs/concepts/identity/) explains what the way back consists of.

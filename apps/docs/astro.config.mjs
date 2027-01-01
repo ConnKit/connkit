@@ -8,7 +8,7 @@ export default defineConfig({
   integrations: [
     starlight({
       title: "ConnKit",
-      description: "Connect devices with static web pages and a small TypeScript SDK.",
+      description: "Connect phones, screens and other devices in a few lines of code.",
       logo: { src: "./src/assets/logo.svg", alt: "" },
       favicon: "/logo.svg",
       social: [{ icon: "github", label: "GitHub", href: "https://github.com/ConnKit/connkit" }],

@@ -141,4 +141,5 @@ Pilot one test event behind a per-session transport flag. Compare final totals, 
 - Before publishing, verify control of the npm organization, choose a domain and select an open-source license.
 - Before private beta, validate recovery credential UX, data retention, threat model and practical limits.
 - After venue tests over WSS, consider an HTTP fallback for networks that block WebSockets. Add it behind the transport adapter only if a meaningful share of phones cannot connect. It must keep the v1 frames, ordering and resume rules. It is not planned for any current milestone.
-- Before audience launch, decide whether universal join routing, native bindings or multiple regions are justified by pilots.
+- Before audience launch, decide whether universal join routing or multiple regions are justified by pilots.
+- There will be bindings for platforms other than the web, and applications without any web page. Decided on 2027-01-01. Which platforms come first, and in which milestone, is open.

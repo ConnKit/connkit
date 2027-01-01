@@ -5,15 +5,15 @@ import Stage from "../components/Stage.astro";
 
 const github = "https://github.com/ConnKit/connkit";
 const handled = [
-  ["Joining", "A short room code, and a link to put into a QR code. Nobody installs anything or signs in."],
-  ["Shared state", "Every device has the latest state, and a device that joins late gets it on arrival."],
-  ["Lost connections", "A device that loses Wi-Fi reconnects by itself and keeps its place. After a reload, one call to resume brings it back."],
-  ["Who gets what", "Send to one device, to a group, or to everyone. Private messages reach only the device you name."],
-  ["Crowds", "The relay counts votes and keeps written answers, and your page asks for them when it wants them."],
-  ["A lost host", "Save a checkpoint, and a second device can take over the room with everyone still in it."],
+  ["Joining", "A short room code, and a link to put into a QR code. In a browser, nobody installs anything or signs in.", "/docs/concepts/rooms/"],
+  ["Shared state", "Every device has the latest state, and a device that joins late gets it on arrival.", "/docs/concepts/state/"],
+  ["Lost connections", "A device that loses Wi-Fi reconnects by itself and keeps its place. After a page reload, one call to resume brings it back.", "/docs/concepts/reconnection/"],
+  ["Who gets what", "Send to one device, to a group, or to everyone. Private messages reach only the device you name.", "/docs/guides/groups/"],
+  ["Crowds", "The relay counts votes and keeps written answers, and your app asks for them when it wants them.", "/docs/guides/polls-and-answers/"],
+  ["A lost host", "Save a checkpoint, and a second device can take over the room with everyone still in it.", "/docs/guides/take-over-a-room/"],
 ];
 ---
-<Page title="ConnKit: connect devices with two web pages" description="ConnKit is a TypeScript SDK and relay that connects phones, screens and browsers. Publish two static pages and write no server code.">
+<Page title="ConnKit: connect your devices in a few lines of code" description="ConnKit is an SDK and relay that connects phones, screens, laptops and other devices. They share messages and state, and you write no server code.">
   <header class="field">
     <div class="wrap top">
       <a class="brand" href="/"><Mark />ConnKit</a>
@@ -28,9 +28,9 @@ const handled = [
   <main>
   <div class="field">
     <section class="wrap intro">
-      <h1>Connect devices with two web pages</h1>
+      <h1>Connect your devices in a few lines of code</h1>
       <div>
-        <p>One page opens a room. Phones, screens and other browsers join it with a code. ConnKit carries messages and shared state between them, so you write no server code.</p>
+        <p>One app opens a room. Phones, screens, laptops and other devices join it with a code. ConnKit carries messages and shared state between them, so you write no server code.</p>
         <p class="actions"><a class="solid" href="/docs/quickstart/">Run it on your laptop</a> <a class="quiet" href="/docs/">Read the docs</a></p>
       </div>
     </section>
@@ -40,18 +40,19 @@ const handled = [
     <section class="wrap split">
       <h2>What you don’t have to build</h2>
       <dl>
-        {handled.map(([name, text]) => <div><dt>{name}</dt><dd>{text}</dd></div>)}
+        {handled.map(([name, text, href]) => <div><dt><a href={href}>{name}</a></dt><dd>{text}</dd></div>)}
       </dl>
     </section>
 
     <section class="mist">
       <div class="wrap split">
         <div>
-          <h2>One page is in charge</h2>
-          <p>The page that opens the room is the <strong>host</strong>. It holds the rules and decides what every other device sees. Two devices never have to agree on who is right.</p>
+          <h2>One app is in charge</h2>
+          <p>The app that opens the room is the <strong>host</strong>. It holds the rules and decides what every other device sees. Two devices never have to agree on who is right.</p>
           <p>The <strong>relay</strong> between them checks who is connected, puts inputs in order and delivers them. It never runs your code, so the same relay serves every app.</p>
+          <p>The SDK runs in browsers and in Node.js. Any other program can <a href="/docs/protocol/write-a-client/">speak the protocol</a>, which is HTTP, WebSocket and JSON. Bindings for more platforms are planned.</p>
         </div>
-        <svg class="map" viewBox="0 0 560 300" role="img" aria-label="A host page and three devices are each connected to the relay. Inputs go from the devices through the relay to the host. Messages and state go from the host through the relay to the devices.">
+        <svg class="map" viewBox="0 0 560 300" role="img" aria-label="A host app and three devices are each connected to the relay. Inputs go from the devices through the relay to the host. Messages and state go from the host through the relay to the devices.">
           <g fill="none" stroke="var(--ember)" stroke-width="8" stroke-linecap="round">
             <path d="M150 150H236" /><path d="M324 150H410" />
             <path d="M324 150C372 150 362 50 410 50" /><path d="M324 150C372 150 362 250 410 250" />
@@ -62,9 +63,9 @@ const handled = [
           </g>
           <circle cx="280" cy="150" r="52" fill="var(--ink)" />
           <g font-family="var(--font-body)" font-size="18" fill="var(--ink)" text-anchor="middle">
-            <text x="83" y="142" font-weight="700">Host page</text><text x="83" y="168" font-size="15">rules and state</text>
+            <text x="83" y="142" font-weight="700">Host app</text><text x="83" y="168" font-size="15">rules and state</text>
             <text x="280" y="156" fill="#fff" font-weight="700">Relay</text>
-            <text x="478" y="56">Phone</text><text x="478" y="156">Wall screen</text><text x="478" y="256">Laptop</text>
+            <text x="478" y="56">Phone</text><text x="478" y="156">Wall screen</text><text x="478" y="256">Sensor</text>
           </g>
         </svg>
       </div>
@@ -73,8 +74,8 @@ const handled = [
     <section class="wrap split start">
       <div>
         <h2>One command, no cloud account</h2>
-        <p>The relay is one command that also serves your pages. Add <code>--lan</code> and every device on the same Wi-Fi can join, with no internet connection.</p>
-        <p>ConnKit is in early development and not on npm yet. You run it from the repository. A managed relay is in private beta.</p>
+        <p>The relay is one command, and it can serve your web pages too. Add <code>--lan</code> and every device on the same Wi-Fi can join, with no internet connection.</p>
+        <p>ConnKit is in early development and not on npm yet. You run it from the repository. A <a href="/docs/managed-service/">managed relay</a> is in private beta. The <a href="/docs/project/roadmap/">roadmap</a> says what comes next.</p>
         <p class="actions"><a class="solid" href="/docs/quickstart/">Open the quickstart</a> <a class="quiet" href={github}>View the source</a></p>
       </div>
       <pre tabindex="0"><code>{`git clone https://github.com/ConnKit/connkit.git
@@ -97,7 +98,7 @@ pnpm buzzer --lan`}</code></pre>
   nav a { color: inherit; font-weight: 600; text-decoration: none; }
   nav a:hover { text-decoration: underline; text-underline-offset: 0.3em; }
   .intro { display: grid; grid-template-columns: 7fr 5fr; gap: 1.5rem 3rem; align-items: end; padding-block: 2.5rem 2.25rem; }
-  h1 { font: 850 clamp(2.5rem, 6.4vw, 5.1rem)/0.98 var(--font-display); font-stretch: 112%; letter-spacing: -0.03em; margin: 0; text-wrap: balance; }
+  h1 { font: 850 clamp(2.5rem, 6.4vw, 5.1rem)/1.06 var(--font-display); font-stretch: 112%; letter-spacing: -0.03em; margin: 0; text-wrap: balance; }
   .intro p { font-size: 1.2rem; line-height: 1.5; margin: 0; }
   .actions { display: flex; flex-wrap: wrap; gap: 0.75rem 1.5rem; align-items: center; }
   .intro .actions { margin-top: 1.25rem; }
@@ -112,6 +113,7 @@ pnpm buzzer --lan`}</code></pre>
   h2 + p { margin-top: 1.5rem; }
   dl { display: grid; grid-template-columns: 1fr 1fr; gap: 2rem 2.5rem; margin: 0; }
   dt { font-weight: 750; font-size: 1.2rem; }
+  dt a { text-decoration-thickness: 2px; text-underline-offset: 0.25em; }
   dd { margin: 0.35rem 0 0; }
   .mist { background: var(--mist); }
   .map { width: 100%; height: auto; }

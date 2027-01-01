@@ -1,0 +1,406 @@
+---
+title: Handle disconnects
+description: Resume after a reload or restart, show the connection on both sides, catch up on what was missed, and make sure important actions arrive.
+---
+
+import Sequence from "../../../../components/Sequence.astro";
+
+Phones lock, laptops sleep, networks fail, and browser tabs get reloaded. ConnKit reconnects by itself and gives each device its old place back. It does not deliver what was sent in between, because an old button press that arrives late often does harm. Your app therefore has four things to do:
+
+1. Start each app with `resume` or `resumeHost`.
+2. Show the connection state.
+3. Send the current state to whoever comes back.
+4. Repeat the few actions that must not be lost.
+
+This guide builds a help desk for a workshop. Participants ask for help, and the host shows the queue. A request must not disappear. Both apps are web pages here, and complete except for their HTML. The same four steps apply to [a program without a page](#without-a-browser).
+
+## What each side sees
+
+| What happens | Participant | Host |
+| --- | --- | --- |
+| A participant loses the network | `onConnection("reconnecting")`, then `"online"` | `onPresence(player, "disconnected")`, then `"online"` |
+| They reload the page in the browser | `resume` returns the same participant | The same |
+| They stay away for 90 seconds | `onClose` with `INVALID_CREDENTIAL`, or `resume` returns `undefined` | `onLeave` |
+| The host loses the network | `onHostChange(false)`, then `true` | `onConnection("reconnecting")`, then `"online"` |
+| The host page is reloaded | The same | `resumeHost` returns the room, which waits for `ready` |
+| No host is ready for 15 minutes | `onClose` with `EXPIRED` | The room is gone |
+| The relay restarts with `--data` | `onConnection` as for a lost network | The same |
+
+While the host is away, nobody loses their place, however long they are away themselves.
+
+None of this is instant. The SDK notices a dead connection within about 4 seconds. The relay drops a silent device after 30 seconds, and only then tells the other side. In the meantime `send` can return `SENT` for a message that never arrives.
+
+## Define the messages
+
+The idea that keeps both sides simple: the host never sends a change such as "request 3 was received". It sends each participant the full list of their latest requests. That one message is the confirmation, the update and the way to catch up.
+
+```ts title="shared.ts"
+import { createClient, ConnKitError } from "@connkit/sdk";
+
+/** Requests kept for each participant. This bounds the messages and the checkpoint, which have size limits. */
+export const MAX_REQUESTS = 3;
+export const MAX_TEXT = 200;
+
+export type HelpRequest = { id: string; text: string; done: boolean };
+export type Entry = HelpRequest & { memberId: string };
+
+export interface Desk {
+  input: { ask: { id: string; text: string } };
+  /** The latest requests of this participant, as the host has saved them. */
+  output: { mine: HelpRequest[] };
+  state: { waiting: number };
+  checkpoint: { entries: Entry[] };
+}
+
+export const app = createClient<Desk>({
+  appId: "help-desk",
+  checkpoint: { schema: 1 },
+  validate: {
+    input: {
+      ask(data) {
+        const { id, text } = data as Record<string, unknown>;
+        if (typeof id !== "string" || id.length > 64) throw new Error("Expected an ID");
+        if (typeof text !== "string" || text.trim() === "" || text.length > MAX_TEXT) throw new Error("Expected text");
+        return { id, text: text.trim() };
+      },
+    },
+  },
+});
+
+export const byId = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+export const describe = (error: unknown) => (error instanceof Error ? error.message : String(error));
+export const canRetry = (error: unknown) => error instanceof ConnKitError && error.retryable;
+```
+
+## The host page
+
+```ts title="host.ts"
+import type { Player } from "@connkit/sdk";
+import { app, byId, canRetry, describe, MAX_REQUESTS, type Desk, type Entry } from "./shared";
+
+const status = byId("status");
+const retry = byId<HTMLButtonElement>("retry");
+
+async function start(): Promise<void> {
+  // After a reload this is the same room with the same participants.
+  const room = (await app.resumeHost()) ?? (await app.host());
+  let entries: readonly Entry[] = [];
+  /** What the relay has confirmed. Participants hear of nothing else. */
+  let saved: readonly Entry[] = [];
+  /** False while `entries` is still empty after a reload. Saving then would erase the checkpoint. */
+  let restored = room.status === "active";
+
+  const sync = (player: Player<Desk>) => {
+    if (!restored) return;
+    const mine = saved.filter(({ memberId }) => memberId === player.id);
+    player.send("mine", mine.map(({ id, text, done }) => ({ id, text, done })));
+  };
+  const syncAll = () => {
+    for (const player of room.players.values()) sync(player);
+  };
+  const publish = () => room.setState({ waiting: saved.filter(({ done }) => !done).length });
+  /** Save first, then tell. What a participant sees as received must survive this page. */
+  const commit = async (tell: () => void) => {
+    const next = entries;
+    try {
+      await room.checkpoint({ entries: [...next] });
+      saved = next;
+      tell();
+      await publish();
+    } catch (error) {
+      status.textContent = describe(error); // Not confirmed, so the participant sends it again.
+    }
+  };
+
+  const show = () => {
+    status.textContent = !room.connected ? "Connection lost. Reconnecting…"
+      : room.status === "restoring" ? "Restoring…" : `${room.players.size} participants`;
+    byId("queue").replaceChildren(...entries.filter(({ done }) => !done).map((entry) => {
+      const player = room.players.get(entry.memberId);
+      const item = document.createElement("li");
+      item.textContent = `${entry.text}${player?.online ? "" : " (away)"}`;
+      const button = document.createElement("button");
+      button.textContent = "Done";
+      button.disabled = !room.connected;
+      button.onclick = () => {
+        entries = entries.map((other) => (other === entry ? { ...entry, done: true } : other));
+        show();
+        void commit(() => player && sync(player));
+      };
+      item.append(button);
+      return item;
+    }));
+  };
+
+  room.on("ask", (player, { id, text }) => {
+    // The same ID from the same participant is a repeat. Confirm it again, but do not add it again.
+    const own = entries.filter(({ memberId }) => memberId === player.id);
+    if (!own.some((entry) => entry.id === id)) {
+      const oldest = own.length < MAX_REQUESTS ? undefined : own.find(({ done }) => done);
+      if (own.length >= MAX_REQUESTS && !oldest) return; // The participant page does not send that many.
+      entries = [...entries.filter((entry) => entry !== oldest), { id, text, done: false, memberId: player.id }];
+      show();
+    }
+    void commit(() => sync(player));
+  });
+  room.onJoin(sync);
+  room.onLeave(({ id }) => {
+    entries = entries.filter(({ memberId }) => memberId !== id);
+    show();
+    if (restored) void commit(() => {});
+  });
+  room.onPresence((player, link) => {
+    if (link === "online") sync(player); // They missed what was sent meanwhile.
+  });
+  room.onConnection((state) => {
+    if (state === "online" && restored) void commit(syncAll); // This side missed things too.
+  });
+  room.onChange(show);
+  room.onError((error) => console.warn(error.code, error.event));
+  room.onClose((error) => {
+    status.textContent = describe(error);
+  });
+
+  if (room.status === "restoring") {
+    const checkpoint = await room.getCheckpoint();
+    entries = (checkpoint?.data.entries ?? []).filter(({ memberId }) => room.players.has(memberId));
+    restored = true;
+    await commit(syncAll); // If the connection is lost here, the next "online" does it again.
+    await room.ready({ restart: checkpoint === undefined }); // From here on requests arrive.
+  }
+  byId("code").textContent = room.code;
+  show();
+}
+
+const open = () => {
+  retry.hidden = true;
+  status.textContent = "Connecting…";
+  start().catch((error) => {
+    status.textContent = describe(error);
+    retry.hidden = !canRetry(error);
+  });
+};
+retry.onclick = open;
+open();
+```
+
+Points to keep when you adapt it:
+
+- All listeners are added before the first `await` that follows getting the room. Otherwise messages can arrive before anyone listens.
+- Nothing is saved before the checkpoint has been loaded. The connection can be lost and come back during a restore too, and the `restored` flag keeps that from replacing the saved queue with an empty one.
+- After a short outage the host still has its variables. The SDK calls `onConnection("online")` first and then lets inputs flow again by itself. Only a host that was reloaded or has taken over has to call `ready`.
+- `resumeHost` rejects with `STALE_HOST` if another device has taken over. The code shows that. Do not catch it and open a new room, or there are two hosts.
+- `room.onChange` is called for everything that the host shows about the room, so one `show` function is enough.
+
+## The participant page
+
+```ts title="participant.ts"
+import type { HelpRequest } from "./shared";
+import { app, byId, canRetry, describe, MAX_REQUESTS, MAX_TEXT } from "./shared";
+
+type Helped = NonNullable<Awaited<ReturnType<typeof app.resume>>>;
+
+const status = byId("status");
+const form = byId<HTMLFormElement>("join");
+const code = byId<HTMLInputElement>("code");
+const ask = byId<HTMLFormElement>("ask");
+const text = byId<HTMLInputElement>("text");
+const retry = byId<HTMLButtonElement>("retry");
+
+const link = new URLSearchParams(location.search).get("code") ?? undefined;
+code.value = link ?? "";
+
+/** Runs one way of entering the room, and offers it again if it can work later. */
+async function enter(open: () => Promise<Helped | undefined>, busy: string): Promise<void> {
+  form.hidden = retry.hidden = true;
+  status.textContent = busy;
+  try {
+    const participant = await open();
+    if (participant) return use(participant);
+    status.textContent = "Enter the room code";
+  } catch (error) {
+    status.textContent = describe(error);
+    retry.hidden = !canRetry(error);
+    retry.onclick = () => void enter(open, busy);
+  }
+  form.hidden = false;
+}
+form.onsubmit = (event) => {
+  event.preventDefault();
+  void enter(() => app.join(code.value), "Joining…"); // Up to 20 seconds if the host or relay is away.
+};
+void enter(() => app.resume(link), "Connecting…");
+
+function use(participant: Helped): void {
+  let mine: readonly HelpRequest[] = [];
+  const pending = loadPending(participant.sessionId);
+
+  /** The host keeps only so many, so wait until one is done. */
+  const full = () => pending.size + mine.filter(({ done }) => !done).length >= MAX_REQUESTS;
+  const show = () => {
+    ask.querySelector("button")!.disabled = full();
+    status.textContent = !participant.connected ? "Reconnecting…"
+      : !participant.hostOnline ? "Waiting for the host…"
+      : `${participant.state?.waiting ?? 0} people are waiting for help`;
+    byId("mine").replaceChildren(
+      ...mine.map(({ text, done }) => row(text, done ? "done" : "received")),
+      ...[...pending.values()].map((text) => row(text, "sending…")),
+    );
+  };
+  /** Harmless to repeat, because the host recognizes the IDs. */
+  const flush = () => {
+    for (const [id, text] of pending) participant.send("ask", { id, text });
+  };
+
+  participant.on("mine", (requests) => {
+    mine = requests;
+    for (const { id } of requests) pending.delete(id); // Saved by the host.
+    savePending(participant.sessionId, pending);
+    show();
+  });
+  participant.onConnection((state) => {
+    if (state === "online") flush();
+  });
+  participant.onHostChange((online) => {
+    if (online) flush();
+  });
+  const timer = setInterval(flush, 10_000); // For a loss that neither side noticed.
+  participant.onChange(show);
+  participant.onClose((error) => {
+    clearInterval(timer);
+    ask.hidden = true;
+    form.hidden = false;
+    status.textContent = describe(error);
+  });
+
+  ask.onsubmit = (event) => {
+    event.preventDefault();
+    if (text.value.trim() === "" || full()) return;
+    pending.set(participant.nextInputId(), text.value);
+    savePending(participant.sessionId, pending);
+    text.value = "";
+    flush();
+    show();
+  };
+  text.maxLength = MAX_TEXT; // The host refuses more, and would never confirm it.
+  ask.hidden = false;
+  flush(); // Left over from before a reload.
+  show();
+}
+
+function row(text: string, state: string): HTMLElement {
+  const item = document.createElement("li");
+  item.textContent = `${text} (${state})`;
+  return item;
+}
+function loadPending(session: string): Map<string, string> {
+  try {
+    return new Map(JSON.parse(sessionStorage.getItem(`pending:${session}`) ?? "[]") as [string, string][]);
+  } catch {
+    return new Map();
+  }
+}
+function savePending(session: string, pending: Map<string, string>): void {
+  try {
+    sessionStorage.setItem(`pending:${session}`, JSON.stringify([...pending]));
+  } catch {
+    // Storage is blocked. Pending requests are then lost with a reload.
+  }
+}
+```
+
+- `show` reads `participant.state` directly. `onState` is not called for the state that a participant gets on joining, so an app that only listens starts out empty.
+- Pass the code from the page's link to `resume`. If the link leads to another room than the one this tab was in, `resume` returns `undefined` and the person can join the new one.
+- `join` already tries for up to 20 seconds while the relay is away or busy or the host is away. Do not put a loop around it. A wrong code or a full room fails at once.
+
+## Without a browser
+
+The SDK also runs in Node.js 24 or later, for example for a headless host or a sensor. Reconnecting works the same. Two things differ:
+
+- There is no address to take the relay from, so set `endpoint`.
+- There is no `sessionStorage`. Without a `store`, a restarted program finds nothing to resume and joins as someone new. Pass an object with `getItem`, `setItem` and `removeItem` that keeps the values where a restart does not lose them, such as a file that only this program can read. They are [secrets](/docs/guides/security/#keep-these-secret).
+
+This sensor reports a temperature to a dashboard:
+
+```ts title="sensor.ts"
+import { createClient, type SessionStore } from "@connkit/sdk";
+
+declare const fileStore: SessionStore; // Yours
+declare function readTemperature(): number;
+
+interface Climate { input: { temperature: number }; output: object }
+
+const app = createClient<Climate>({
+  appId: "climate",
+  endpoint: "http://192.168.1.5:4000",
+  store: fileStore,
+});
+
+const code = "GREENHOUSE";
+const sensor = (await app.resume(code)) ?? (await app.join(code));
+const timer = setInterval(() => sensor.send("temperature", readTemperature()), 5_000);
+sensor.onClose((error) => {
+  clearInterval(timer);
+  console.error(error.code); // The place is gone. Join again, or let a supervisor restart the program.
+});
+```
+
+It needs no confirmations: a lost reading is replaced by the next one. Use one store per running program. Two programs that share it compete for the same place, and the newer one replaces the other.
+
+## Decide what to repeat
+
+Look at what `send` returns. It says only whether the message left this device:
+
+| Result | Meaning |
+| --- | --- |
+| `SENT` | Handed to the connection. It can still be lost. |
+| `DISCONNECTED` | Dropped. This device has no connection. |
+| `PAUSED` | Dropped. The other side is away. |
+| `BACKPRESSURE` | Dropped. More than 256 KiB are still waiting to leave this device. |
+
+What to do then depends on the action:
+
+| Action | What to do |
+| --- | --- |
+| Continuous values, such as a slider | Nothing. The next value replaces the lost one. Send the last one again after a reconnect. |
+| A press that is useless when late, such as "next slide" | Show that it was not sent, and let the person press again |
+| Something that must arrive once | An ID and a confirmation, as above |
+| An answer to a question everyone gets | A [collection](/docs/guides/polls-and-answers/). It does all of this for you, even while the host is away. |
+
+The ID and confirmation work like this:
+
+<Sequence label="A confirmation is lost and the action is repeated" actors={["Participant", "Relay", "Host"]} steps={[
+  [0, 2, "ask, ID a-1"],
+  [2, 2, "save, then confirm"],
+  [2, 1, "mine: a-1"],
+  [0, 0, "connection lost, confirmation missed"],
+  [0, 2, "ask, ID a-1 again"],
+  [2, 2, "known ID, nothing added"],
+  [2, 0, "mine: a-1"],
+]} />
+
+1. The participant gives the action an ID with `nextInputId()` and keeps it until it is confirmed.
+2. The host saves the action and its ID together, in one checkpoint, and then confirms.
+3. Whenever the connection or the host comes back, the participant repeats what is not confirmed.
+4. The host recognizes a repeat by participant and ID. IDs of two participants could be equal, so compare both.
+
+Show an action as done only when the host has confirmed it. Until then show it as pending.
+
+## Use `retryable` for buttons
+
+Every `ConnKitError` has `retryable`. If it is `true`, the same call can work later, so offer a button. If it is `false`, offer something else, such as entering another code. Do not decide by a list of codes of your own: a newer relay can send codes that your app does not know, and it still says whether they are retryable.
+
+## Test it
+
+1. Reload each page while a request is open.
+2. In the browser's developer tools, switch the network to offline, ask for help, and go online again. Some browsers keep open WebSockets alive in this mode. Turning off Wi-Fi on a second device is the better test.
+3. Close the host page, ask for help, and open the page again. Use the browser's command to reopen a closed tab. It normally restores the session storage that `resumeHost` needs, which a new tab does not have.
+4. Stop the relay and start it again with `--data`.
+
+ConnKit's own reconnection has been tested in simulation and in desktop Chromium, not yet on real phones.
+
+## Next steps
+
+- [Reconnection](/docs/concepts/reconnection/) explains timeouts and what is kept.
+- [Take over a room](/docs/guides/take-over-a-room/) covers losing the host device for good.
+- [Troubleshooting](/docs/guides/troubleshooting/) helps when a device does not come back.

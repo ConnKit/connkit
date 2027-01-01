@@ -1,0 +1,105 @@
+---
+title: Relay processes
+description: Why one process owns a room, how a room can move to another one, and what exists of that today.
+---
+
+import Sequence from "../../../../components/Sequence.astro";
+
+You do not need this page to build an app. Read it if you want to know what happens to a room when a relay stops, or whether ConnKit can run on several servers.
+
+## What exists today
+
+| | Status |
+| --- | --- |
+| The `connkit` command: one process that serves all its rooms | Works |
+| Rooms in memory, or in a SQLite file that one process uses | Works |
+| After a restart, the new process takes its rooms from that file | Works |
+| A running relay takes over single rooms from a store that it shares with others | Built into the internal package `@connkit/core`. The `connkit` command does not use it. |
+| Deciding which process takes which room, and sending clients there | Planned |
+
+So one relay is one process today. You cannot put two `connkit` processes behind a load balancer and have them share rooms. A participant who lands on the wrong one gets `NOT_FOUND`.
+
+:::note[Planned]
+Running several processes together is on the [roadmap](/docs/project/roadmap/). The rest of this page explains the rules that it builds on. They hold for a restart of a single relay as well.
+:::
+
+## One owner for each room
+
+At any time, exactly one process serves a room. All its devices are connected to that process, which keeps the room in memory and decides about everything in it.
+
+This is what gives a room its guarantees. All input passes through one place, so it has one order. There is one clock. Closing a poll and the last vote cannot happen at the same time on two servers.
+
+It also sets a limit: a room cannot be larger than what one process can handle. More processes mean more rooms, not larger rooms.
+
+## Stores
+
+A store keeps what has to outlive the process: rooms, seats, hashes of secrets, groups, public state, checkpoints and answers. Messages never go into it.
+
+| Store | Who can use it | After the process ends |
+| --- | --- | --- |
+| Memory | The process itself | Everything is gone |
+| SQLite file, with `--data` | One process at a time. A second one refuses to start: "is in use by another relay". | The next process takes over all rooms |
+
+The interface between relay and store is internal and not published.
+
+## Epochs keep out the former owner
+
+Suppose that two processes could reach the same store. One freezes, as a virtual machine does when it is moved. The other takes over its rooms. Then the first wakes up and goes on where it was, and knows nothing of it.
+
+To make that harmless, each room has an epoch, a number that only grows. Whoever takes a room from the store raises it. Each write states the epoch of the writer, and the store refuses all but the current one. A process that is refused knows that it has lost the room. It drops the room and closes its connections, and the devices find their way to the new owner.
+
+<Sequence
+  label="A process that was overtaken cannot write"
+  actors={["Process A", "Store", "Process B"]}
+  steps={[
+    [0, 1, "write, epoch 4: accepted"],
+    [0, 0, "freezes"],
+    [2, 1, "takes the room: epoch 5"],
+    [2, 1, "write, epoch 5: accepted"],
+    [0, 0, "wakes up"],
+    [0, 1, "write, epoch 4"],
+    [1, 0, "refused"],
+    [0, 0, "drops the room"],
+  ]}
+/>
+
+An epoch protects what is stored. It does not stop the old process from passing on live messages between devices that are still connected to it, since those do not touch the store. That takes one more thing: the old owner must have stopped before the new one begins.
+
+The usual way to achieve that is a **lease**. A process owns a room only for some seconds and has to renew that in the store. If it cannot, it stops serving by its own clock before the lease runs out. Another process takes over only once the lease is over. Deciding about ownership this way is not part of the packages in this repository.
+
+## Taking over a room
+
+`Relay.restore(sessions)` in `@connkit/core` makes a running relay take over the named rooms. Its answer says for each of them what became of it:
+
+| Outcome | Meaning |
+| --- | --- |
+| `restored` | This relay serves the room now |
+| `live` | It served it already. Nothing changed. |
+| `expired` | The room had waited too long for its host, so it was removed |
+| `missing` | The store does not have the room, or not for this relay |
+
+A relay that starts does the same with all rooms in its store.
+
+Whoever calls it has to make sure that the former owner has stopped, and that no client asks for the room in the meantime. A relay that does not have a room answers a resume with `EXPIRED`, which clients take as final. During a move such requests have to be held back, or refused as [retryable](/docs/concepts/refusals/#retryable-decides).
+
+## What a move or restart means for a room
+
+| Stays | Is lost or begins anew |
+| --- | --- |
+| Code and session ID | All connections. Devices return by themselves. |
+| Seats, IDs and groups | Messages on their way |
+| Public state and checkpoint | The order number `seq`, which starts again |
+| Open polls, answers and deadlines | The relay's clock. [Planned actions are cancelled.](/docs/concepts/time/#when-the-relays-time-starts-again) |
+| Recovery code | An unused transfer code |
+
+To your app it looks like a lost connection, not like an error. `onConnection` reports `reconnecting` and then `online`. Each device follows its secret back, and nobody has to enter a code again.
+
+The room is suspended until its host is back and ready. If it was active before, the host has the full 15 minutes to return. If it was already waiting, the remaining time goes on.
+
+If two rooms with the same code meet on one relay, the one that was there first keeps the code. Devices that were in the other one still return to it, but nobody new can join it by code, and no other device can take it over.
+
+## Next steps
+
+- [Keep rooms through a restart](/docs/self-hosting/restarts/) shows how to use a SQLite file.
+- [Relay limits](/docs/self-hosting/limits/) tells how much one process accepts.
+- [Roadmap](/docs/project/roadmap/) lists what is planned.

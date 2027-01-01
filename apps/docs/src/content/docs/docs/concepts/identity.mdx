@@ -1,0 +1,110 @@
+---
+title: Identity and secrets
+description: How the relay recognizes a device, which secrets exist, and what each of them allows.
+---
+
+import Sequence from "../../../../components/Sequence.astro";
+
+ConnKit has no accounts. A device is whoever holds the right secret. The SDK handles most of them, and you never see those. Three can be in your hands: the room code, which is no secret, the recovery code and the transfer code.
+
+## All codes and secrets
+
+| What | Who holds it | How long it works | What it allows |
+| --- | --- | --- | --- |
+| Room code | Everyone who should join | Until the room ends | Joining as a new participant while the room is active |
+| Ticket | The SDK, for a moment | Once, within 30 seconds | Opening one WebSocket as one member |
+| Create key | The SDK of the host | Until the host has confirmed its welcome | Asking again for the room it just created |
+| Join key | The SDK of a participant | Until the participant has confirmed its welcome | Asking again for the seat it just got |
+| Resume secret | The SDK, in `sessionStorage` or the `store` you pass | Until the relay has stored the next one, which each welcome brings, or until the seat or room is gone | Returning to the same seat, also as host |
+| **Recovery code** | Whoever you give it to | Until you replace or revoke it, or the room ends | Becoming the host while the current one is gone |
+| **Transfer code** | The person who takes over | Once, within 5 minutes | Becoming the host while the current one waits |
+| Access key | The owner of an app on the managed service | Until it is revoked | Creating rooms where the app requires a key, and using reserved codes |
+
+:::caution
+Recovery codes, transfer codes and access keys give control over a room or an app. Never put one into the public state, a broadcast, a QR code for participants or the code of an app that others can load.
+:::
+
+Secrets never appear in a URL. The SDK sends them in the body of an HTTP request, in the first WebSocket frame, or in a header in the case of the access key. On plain HTTP anyone on the network can still read them, and with a host's secret they can run the room. Use [HTTPS](/docs/self-hosting/https/) on a network that you do not trust.
+
+The relay stores only SHA-256 hashes of resume secrets, recovery codes, and create and join keys. Somebody who reads its file finds room codes, state and answers, but nothing with which to become the host or take somebody's seat.
+
+## Tickets
+
+A WebSocket in a browser cannot send headers of its own, and the protocol is the same for every client, and a secret in its URL could end up in logs. So a device first gets a ticket over HTTP and then shows it in the `hello` frame.
+
+A ticket belongs to one seat in one room, not to a code. If the room ends and the code goes to another room, the ticket is worthless. It is used up by the first `hello`. A ticket that is not used within 30 seconds gives its seat back.
+
+## Resume secrets
+
+Each `welcome` brings a new resume secret, and the one before it stops working.
+
+<Sequence
+  label="Resume secrets change with each connection"
+  actors={["Device", "Relay"]}
+  steps={[
+    [1, 0, "welcome with secret A"],
+    [0, 1, "any frame: A has arrived"],
+    [0, 0, "connection lost"],
+    [0, 1, "HTTP: resume with A"],
+    [1, 0, "ticket"],
+    [0, 1, "hello with the ticket"],
+    [1, 0, "welcome with secret B"],
+    [0, 1, "any frame: B has arrived, A is void"],
+  ]}
+/>
+
+The old one is valid until the device has sent something after its `welcome`. Otherwise a welcome that is lost on the way would lock the device out. The SDK sends a ping at once, so that this takes only a moment.
+
+Rotation limits the damage of a secret that leaks: it is of use only until the device's next connection. If somebody does use it, the real device gets `REPLACED` and its person notices.
+
+## Create and join keys
+
+If the answer to "create a room" or "join" gets lost, the device cannot know whether it worked. Asking again could give two rooms, or two seats for one person. So the SDK makes up a secret for each request and sends it along. The same secret gets the same room or the same seat again.
+
+This is why `app.join()` can keep trying for 20 seconds without ever taking two seats. If it fails and you call it again on the same client, it asks for the same seat.
+
+## Codes for another host
+
+Both codes work with `app.adopt(code, credential)` on the new device. They have 16 characters of the same alphabet as room codes, which is about 77 bits. Case, spaces and dashes do not matter.
+
+| | Recovery code | Transfer code |
+| --- | --- | --- |
+| Get it with | `await room.recoveryCode()` | `await room.transfer(save)` |
+| Meant for | A host that breaks down | A planned change |
+| Works while the host is connected | No, `adopt` rejects with `HOST_ACTIVE`. Only after the host has been restoring for 2 minutes without getting ready. | Yes |
+| Effect on the room when you get it | None | It pauses |
+| How often it works | Any number of times | Once |
+| Ends with | The next `recoveryCode()`, `revokeRecoveryCode()`, the end of the room | 5 minutes, `ready()`, a restart of the relay |
+
+A recovery code has to exist before the accident. Get one when the event begins, and write it down where participants cannot see it.
+
+The recovery code also works for a device that has used it before, and after several takeovers. If you no longer trust someone who has it, get a new one.
+
+Of several devices that try at the same time, exactly one becomes the host. The others are refused, with `STALE_HOST` or `HOST_ACTIVE`. The former host gets `STALE_HOST` from then on: it cannot return, write or send. [Take over a room](/docs/guides/take-over-a-room/) has the steps.
+
+## Numbers that protect against the past
+
+Networks deliver things late, and laptops wake up hours later. Some counters make sure that nothing from the past has an effect:
+
+| Name | Changes when | Protects against | Where you see it |
+| --- | --- | --- | --- |
+| Session ID | A room is created | Entering a new room that got the code of an old one | `room.sessionId` |
+| Connection | A device opens a new WebSocket | Two devices or tabs in one seat. The older gets `REPLACED`. | `room.stats.reconnects` counts them |
+| Generation | Another device becomes the host | A former host that still writes. It gets `STALE_HOST`. | Only in the protocol |
+| Epoch | Another relay process takes the room, or the same one after a restart | A former process that still writes | `timing.epoch` of an input |
+| Clock epoch | The relay's clock starts again | Comparing times that have nothing to do with each other | `clock.status.epoch` |
+
+`timing.seq` starts again with each epoch. If you store input with its number, store the epoch too.
+
+## What this does not protect against
+
+- **People who share a code.** See [A code is not a password](/docs/concepts/rooms/#a-code-is-not-a-password).
+- **One person with two seats.** Each app instance that joins is someone new.
+- **Other code in your own app.** In a browser, every script in the page can read `sessionStorage`. Elsewhere, whoever can read your `store` can take the seat. Do not load code that you do not trust into a host.
+- **Whoever runs the relay.** They can read all messages and state.
+
+## Next steps
+
+- [Security](/docs/guides/security/) turns this into a checklist.
+- [Take over a room](/docs/guides/take-over-a-room/) uses recovery and transfer codes.
+- [HTTP requests](/docs/protocol/http/) and [Connection](/docs/protocol/connection/) have the exact format.

@@ -1,6 +1,8 @@
 # ConnKit
 
-ConnKit connects devices with static web pages. One page opens a room and runs the application logic. Phones, screens and other browsers join it with a code, and a relay carries messages and shared state between them. Use it for a remote control, screens that show the same thing, state shared between devices, or a game that a whole audience joins. It needs no server code.
+ConnKit connects devices. One app opens a room and runs the application logic. Phones, screens, laptops and other devices join it with a code, and a relay carries messages and shared state between them. Use it for a remote control, screens that show the same thing, state shared between devices, or a game that a whole audience joins. It needs no server code.
+
+The SDK is for browsers and also runs in Node. Other programs can use the [protocol](packages/protocol), and bindings for more platforms are planned.
 
 **[connkit.dev](https://connkit.dev)** has the [quickstart](https://connkit.dev/docs/quickstart/) and the [documentation](https://connkit.dev/docs/).
 

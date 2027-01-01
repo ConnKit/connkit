@@ -1,0 +1,256 @@
+---
+title: Ask polls and collect answers
+description: Create a poll, show live totals, close it, collect free answers in pages, and go on after the host was replaced.
+---
+
+import Sequence from "../../../../components/Sequence.astro";
+
+Use a poll when participants choose from a list, and a collection when they write something. In both cases the answers go to the relay, which stores and counts them. The host asks for the result when it wants it.
+
+<Sequence label="A poll" actors={["Participant", "Relay", "Host"]} steps={[
+  [2, 1, "createPoll"],
+  [1, 0, "onCollection: the question"],
+  [0, 1, "submit"],
+  [1, 0, "stored"],
+  [2, 1, "results"],
+  [1, 2, "counts so far"],
+  [2, 1, "close"],
+  [1, 2, "final counts"],
+  [1, 0, "onCollectionEnd"],
+]} />
+
+This differs from sending a vote as an ordinary message in three ways. An answer counts once, even if the connection drops while it is sent. Answers are accepted while the host is away. And the host does the same work for 5 votes as for 200.
+
+Use ordinary messages when the host has to react to each answer at once, as with a buzzer. [Collections](/docs/concepts/collections/) explains the mechanism.
+
+## Ask a poll
+
+```ts title="shared.ts"
+import { createClient } from "@connkit/sdk";
+
+export interface Meeting {
+  input: object; // Votes do not go to the host.
+  output: object;
+  state: { title: string; counts: Record<string, number> } | null;
+}
+export const app = createClient<Meeting>({ appId: "meeting" });
+```
+
+```ts title="host.ts"
+import type { HostRoom, Poll } from "@connkit/sdk";
+import type { Meeting } from "./shared";
+
+declare function showCounts(counts: Readonly<Record<string, number>>, total: number): void;
+
+export async function ask(room: HostRoom<Meeting>, title: string, choices: string[]): Promise<Poll> {
+  return room.createPoll({ prompt: title, choices, durationMs: 5 * 60_000 });
+}
+```
+
+`prompt` can be any JSON up to 4 KiB, for instance an object with a title and a picture address. A poll needs 1 to 64 different choices of up to 64 bytes each. `durationMs` can be at most 24 hours. The poll closes by itself after that time.
+
+By default everyone in the room can answer, including those who join while it is open. To ask only some, pass `target: { group: "jury" }`. See [Private messages and groups](/docs/guides/groups/#ask-a-question-to-a-group).
+
+## Show live totals
+
+The relay does not report votes to the host. Ask for the totals as often as you want to update the screen:
+
+```ts title="host.ts"
+/** Calls `showCounts` once a second until the poll is over. */
+export function follow(room: HostRoom<Meeting>, poll: Poll): void {
+  const timer = setInterval(async () => {
+    if (!room.connected) return; // Voting goes on meanwhile.
+    try {
+      const { counts, total, final } = await poll.results();
+      showCounts(counts, total);
+      if (final) clearInterval(timer);
+    } catch (error) {
+      console.warn(error); // The next round tries again.
+    }
+  }, 1_000);
+  room.onClose(() => clearInterval(timer));
+}
+```
+
+`counts` has an entry for every choice, also for those without votes. The host learns how many chose what, but not who. Participants see no totals at all. If they should, publish them with `setState`.
+
+## Close it and publish the result
+
+```ts title="host.ts"
+export async function finish(room: HostRoom<Meeting>, poll: Poll): Promise<void> {
+  const { counts } = await poll.close();
+  await room.setState({ title: String(poll.prompt), counts: { ...counts } });
+}
+```
+
+`close` stops voting first and then returns the counts. Every vote that a participant saw confirmed is included, and none can follow. Calling it again returns the same result.
+
+If the time runs out instead, `room.onCollectionClosed` is called with the ID. It is not called for a poll that you closed yourself, nor for what happened while the host was disconnected. Call `results()` after a reconnect, or keep polling as above, and look at `final`.
+
+The relay deletes the votes 30 minutes after the poll closed. From then on `results` rejects with `EXPIRED`. Copy what you want to keep, for example into the public state or a [checkpoint](/docs/guides/take-over-a-room/).
+
+## Show the question
+
+In a browser, the participant renders one question and sends one choice:
+
+```ts title="participant.ts"
+import { ConnKitError, type Participant, type Question } from "@connkit/sdk";
+import type { Meeting } from "./shared";
+
+const title = document.querySelector<HTMLElement>("#title")!;
+const buttons = document.querySelector<HTMLElement>("#choices")!;
+const status = document.querySelector<HTMLElement>("#status")!;
+
+export function play(participant: Participant<Meeting>): void {
+  let question: Question | undefined;
+
+  const show = (message = "") => {
+    const [vote] = question?.submitted ?? [];
+    title.textContent = question ? String(question.prompt) : "";
+    buttons.replaceChildren(...(question?.choices ?? []).map((choice) => {
+      const button = document.createElement("button");
+      button.textContent = choice;
+      button.disabled = vote !== undefined;
+      button.onclick = () => void submit(question!, choice);
+      return button;
+    }));
+    status.textContent = message || (vote ? `Your vote: ${vote.choice}` : question ? "Choose one" : "Wait for a question");
+  };
+
+  const submit = async (to: Question, choice: string) => {
+    for (const button of buttons.querySelectorAll("button")) button.disabled = true;
+    status.textContent = participant.connected ? "Sending…" : "Reconnecting. Your vote will be sent.";
+    try {
+      await to.submit(choice); // It counts from here on.
+      if (to === question) show();
+    } catch (error) {
+      if (to === question) show(error instanceof ConnKitError ? error.message : "That did not work");
+    }
+  };
+
+  participant.onCollection((next) => {
+    question = next;
+    show();
+  });
+  participant.onCollectionEnd((ended) => {
+    if (ended === question) question = undefined;
+    show();
+  });
+  show();
+}
+```
+
+- `onCollection` is also called for questions that were open when the participant joined or resumed, if you register it in the same task in which you got the participant. After a reconnect it is called again with the same object, so showing the question twice must do no harm.
+- `question.submitted` holds what the relay has accepted from this participant, also before a reload. Use it, and not a variable of your own, to decide whether someone has voted.
+- This code shows the newest question. Up to 8 can be open in a room at once. `participant.questions` has all that this participant may answer.
+- `question.closesAt` is relay time. For a countdown, subtract `participant.clock.now()`.
+
+`submit` waits for the connection if it is lost, and repeats the answer without counting it twice. So "Sending…" can take as long as the outage. It rejects when waiting does not help:
+
+| Code | Meaning | What to show |
+| --- | --- | --- |
+| `ALREADY_SUBMITTED` | They have used their answers | Their answer, as final |
+| `COLLECTION_CLOSED` | The question closed first | That it was too late |
+| `FORBIDDEN` | They are not in the group that was asked | Nothing to answer |
+| `MALFORMED` | Not one of the choices | A bug in the app |
+| `TOO_LARGE` | A written answer exceeds `maxBytes` | Ask for a shorter one |
+| `FULL` | The room's store for answers is full | That answers cannot be taken now |
+| `UNREACHABLE` | The relay did not answer within 10 seconds. The answer may have been stored. | Let them send it again. For a poll, `ALREADY_SUBMITTED` then means that the first one counted. |
+
+:::caution
+"One vote" means one per participant, and a participant is not a person. Whoever joins from a second browser or device gets a second vote. ConnKit has no accounts. Do not use a poll where that matters.
+:::
+
+## Collect written answers
+
+`createCollection` takes any JSON. You set how large one answer may be and how many each participant may give.
+
+```ts title="answers.ts"
+import type { Box, HostRoom } from "@connkit/sdk";
+import type { Meeting } from "./shared";
+
+declare function addRow(key: string, text: string): void;
+
+export async function askForIdeas(room: HostRoom<Meeting>): Promise<Box> {
+  return room.createCollection({
+    prompt: "What should we build next?",
+    durationMs: 10 * 60_000,
+    maxBytes: 500, // As JSON. 1024 by default, 2048 at most.
+    maxPerMember: 3, // 1 by default, 100 at most.
+  });
+}
+```
+
+On the participant's side it is a `Question` like a poll, with `kind` set to `"payload"` and no choices. Show a text field, call `question.submit(text)`, and use `question.remaining` to see how many answers are left. Keep the text in the field until `submit` has resolved.
+
+## Read answers in pages
+
+The host reads answers in order, one page at a time. A cursor marks the position, so the next read returns only what is new:
+
+```ts title="answers.ts"
+/** Returns a function that adds the answers since its last call. */
+export function reader(box: Box): () => Promise<void> {
+  let after: string | undefined;
+  return async () => {
+    for await (const page of box.pages(after === undefined ? {} : { after })) {
+      for (const { id, data } of page.items) {
+        addRow(id, typeof data === "string" ? data.slice(0, 200) : "(not text)");
+      }
+      after = page.next;
+    }
+  };
+}
+```
+
+`pages` ends at the answers that existed when it began, even if more keep arriving. Call the returned function every few seconds while the collection is open, and do not start a call before the last one has ended.
+
+To get all of them, close first and read afterwards:
+
+```ts title="answers.ts"
+export async function finishIdeas(box: Box, readNew: () => Promise<void>): Promise<void> {
+  await box.close(); // Nothing can follow.
+  await readNew();
+}
+```
+
+- Reading deletes nothing. You can start again from the beginning.
+- `id` is unique within the collection. If you store answers elsewhere, use it as the key, so that reading a page twice does not add anything twice.
+- `data` is whatever the participant sent. Check it, and [show it as text](/docs/guides/validate-data/#show-input-as-text). Before you put an answer on a big screen, let a person approve it.
+- `memberId` tells who wrote it. Reply with `room.sendTo(memberId, event, data)`.
+- A page has 50 answers unless you pass `limit`, and at most 100 or 64 KiB. `hasMore` tells whether there are more, not the number of items.
+
+## Go on after a reload or takeover
+
+Questions belong to the room, not to the host app. They stay open while the host reloads or is replaced, and nobody has to answer again. The new host finds them with `room.collections`:
+
+```ts title="restore.ts"
+import type { Box, HostRoom, Poll } from "@connkit/sdk";
+import type { Meeting } from "./shared";
+
+/** The newest question, if its results still exist. */
+export async function current(room: HostRoom<Meeting>): Promise<Poll | Box | undefined> {
+  const last = (await room.collections.list()).at(-1);
+  return last && room.collections.get(last.id);
+}
+```
+
+The list is in the order of creation and has open and closed questions. `kind` tells which of the two you got: `"choice"` for a `Poll`, `"payload"` for a `Box`. Cursors are not stored, so read a box from the start again, or keep `page.next` in your checkpoint.
+
+A host that came from `resumeHost` or `adopt` still has to call `ready` before ordinary messages flow. Questions do not wait for that. If they are all your app has, `room.ready({ restart: true })` is enough. See [Take over a room](/docs/guides/take-over-a-room/).
+
+## When creating fails
+
+`createPoll`, `createCollection`, `close` and reading wait for a lost connection to come back instead of failing. Disable the button meanwhile.
+
+| Code | Cause |
+| --- | --- |
+| `FULL` | 8 questions are open, so close one. Or the room has had 1,000, and you need a new room. |
+| `MALFORMED` | Two equal choices, an empty or too long choice, no choices, or a limit out of range. A `durationMs` with a fraction counts too. |
+| `TOO_LARGE` | The prompt exceeds 4 KiB |
+| `NOT_SAVED` | The relay could not store it. Try again. |
+
+## Next steps
+
+- The [voting](https://github.com/ConnKit/connkit/tree/main/examples/voting/src) and [suggestions](https://github.com/ConnKit/connkit/tree/main/examples/suggestions/src) examples are complete apps built this way.
+- [Collections reference](/docs/reference/collections/) has every property.
+- [Handle disconnects](/docs/guides/handle-disconnects/) covers the rest of the app.

@@ -1,0 +1,153 @@
+---
+title: Time
+description: A clock that every device in a room shares, how exact it is, and what it can and cannot prove about who was first.
+---
+
+import Sequence from "../../../../components/Sequence.astro";
+
+The clocks of two devices can be seconds apart, and a message takes longer to one device than to another. ConnKit gives every device in a room the same time, that of the relay. You can use it to let things happen at the same moment everywhere, and to compare when inputs arrived.
+
+```ts title="host.ts"
+import { createClient } from "@connkit/sdk";
+
+interface Show {
+  input: object;
+  output: { cue: { at: number } };
+}
+const app = createClient<Show>({ appId: "show" });
+const room = await app.host({ code: "GALA42" });
+
+document.querySelector("#go")!.addEventListener("click", () => {
+  room.broadcast("cue", { at: room.clock.now() + 500 });
+});
+```
+
+```ts title="screen.ts"
+import { createClient } from "@connkit/sdk";
+
+interface Show {
+  input: object;
+  output: { cue: { at: number } };
+}
+const app = createClient<Show>({ appId: "show" });
+const screen = await app.join("GALA42");
+
+screen.on("cue", ({ at }) => {
+  screen.clock.at(at, ({ lateMs, synchronized }) => {
+    document.body.classList.add("lit");
+    if (lateMs > 50 || !synchronized) console.warn("This screen may have been late");
+  });
+});
+```
+
+The host picks a moment a little ahead, so that the message is everywhere before it. All screens then light up together, instead of each when the message reached it.
+
+## Relay time
+
+`clock.now()` is a number of milliseconds on the relay's clock. It counts from when the relay started, not from 1970.
+
+- Compare it only with other times from the same relay: `closesAt` of a collection, `receivedAt` of an input, or what another device read from its `clock`.
+- Do not turn it into a `Date`, and do not store it. For a date, use `Date.now()`, or the `savedAt` of a checkpoint and the `at` of an answer, which are ordinary timestamps.
+
+It works the same on the host and on participants, with `room.clock` and `player.clock`.
+
+## How a device learns the time
+
+<Sequence
+  label="One clock sample"
+  actors={["Device", "Relay"]}
+  steps={[
+    [0, 1, "ping, sent at t1"],
+    [1, 1, "receives it at t2, answers at t3"],
+    [1, 0, "pong with t1, t2, t3"],
+    [0, 0, "receives it at t4"],
+  ]}
+/>
+
+From the four times follow the round trip, `(t4 − t1) − (t3 − t2)`, and the difference between the clocks, `((t2 − t1) + (t3 − t4)) / 2`. That assumes that both directions take the same time.
+
+Right after connecting the SDK takes eight samples in about half a second, then one every 2 seconds. It looks at the last 16 from the last 40 seconds, takes the three with the shortest round trip and uses the middle one of their differences. Slow samples were probably stuck somewhere, so they say little.
+
+## How exact it is
+
+`clock.status` tells:
+
+| Field | Meaning |
+| --- | --- |
+| `synchronized` | There are enough recent samples |
+| `uncertaintyMs` | The largest error that unequal paths can cause: half the round trip of the slowest of the three samples |
+| `rttMs`, `jitterMs` | Round trip and how much it varies. Not a measure of the error. |
+| `ageMs` | Time since the last sample |
+| `epoch` | Which run of the relay's clock this is |
+
+On a round trip of 30 ms the clock is off by at most 15 ms, and usually by much less, since both directions are mostly alike.
+
+`uncertaintyMs` does not include what the device adds: the screen shows a frame up to 16 ms later, and a touch takes its time to become an event.
+
+`clock.now()` works at once after connecting, but is rough until `synchronized` is true. It stops being true after 30 seconds without a sample, and when a web page comes back from the background or the device has slept, since a device's clock can stand still while it sleeps. It becomes true again with three new samples. `clock.onChange()` reports both.
+
+`now()` can jump by a few milliseconds when the estimate improves, also backwards.
+
+## Do something at a time
+
+`clock.at(time, run)` calls `run` once at that relay time and returns a function that cancels it.
+
+- If the time has passed, it runs as soon as possible. `lateMs` says how late.
+- If the estimate changes before then, the SDK moves the timer.
+- It never runs after the device has left the room, or after the relay's time has started again.
+
+A browser slows down the timers of a page in the background. Check `lateMs` before you do something that makes sense only on time.
+
+### When the relay's time starts again
+
+If the relay restarts and keeps its rooms, its clock begins anew. Times from before mean nothing then. `clock.status.epoch` changes, `clock.onChange()` is called, and everything planned with `at` is cancelled.
+
+Decide then what your app does about a running countdown. Usually the host announces a new one. This is also why a [checkpoint](/docs/concepts/state/#checkpoints) should hold the time that is left and not a relay time.
+
+## When an input happened
+
+The third argument of a host's listener says what the relay knows about the time of an input:
+
+| Field | Meaning | Can a participant influence it? |
+| --- | --- | --- |
+| `receivedAt` | When the relay read it | Only by being slower |
+| `seq` | Its place in the order of all input to this room | Only by being slower |
+| `estimatedSentAt` | `receivedAt` minus half the sender's round trip, or `null` | Yes, by delaying answers to pings |
+| `uncertaintyMs` | How far off the estimate can be, or `null` | Yes |
+
+The relay measures the round trip itself. It does not believe any time that a device states. Both estimates are `null` until it has three measurements on the sender's current connection, which takes around half a second after connecting.
+
+The order is decided by arrival. Someone on a slow network is then at a disadvantage of half their round trip. With `estimatedSentAt` you can make up for that, and give up certainty for it: a modified app can answer pings late and seem slower than it is. If you use it, set a limit to how much you correct, and treat everyone in a round the same way.
+
+`room.timing()` returns the current round trips of all participants, so that you can measure before a round begins.
+
+An input that was stuck in a bad connection counts from when it arrived. The relay cannot know when the finger touched the screen.
+
+## Know when everyone had their chance
+
+A timer on the host cannot tell whether an input that arrived in time is still on its way from the relay. `room.mark(deadline)` can:
+
+```ts
+const deadline = room.clock.now() + 5_000;
+room.broadcast("open", { until: deadline });
+await room.mark(deadline);
+decide(presses.filter(({ receivedAt }) => receivedAt <= deadline));
+```
+
+It resolves when the host has got every input that reached the relay up to the deadline. What comes later has a later `receivedAt`. Input can also arrive between the deadline and the moment when `mark` resolves, so compare the times as above.
+
+A deadline can be up to 60 seconds ahead, and 16 can wait at once. `mark` rejects if the connection is lost before it resolves, or with `STALE_CLOCK` if the relay's time has started again. Then you do not know what you missed. Declare the round void and repeat it.
+
+## What it cannot do
+
+- **Prove who pressed first.** The relay knows when a message arrived, not when somebody pressed or a sensor measured. On one Wi-Fi network, two presses a few milliseconds apart can arrive in either order.
+- **Hold up under cheating.** A program can react faster than a person.
+- **Replace wired hardware** where a few milliseconds decide about something valuable.
+
+Say so where it matters. For a party or a lesson, "first to arrive" is a rule that everyone understands.
+
+## Next steps
+
+- [Fair timing](/docs/guides/fair-timing/) builds a fair round from these parts.
+- [Build a buzzer](/docs/tutorials/buzzer/) uses them in an app.
+- [Clock reference](/docs/reference/clock/) lists every member.
