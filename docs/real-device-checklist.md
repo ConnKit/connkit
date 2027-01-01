@@ -62,6 +62,8 @@ Use a second laptop, or a tablet, on the same network. Run `pnpm cards --lan --d
 | [ ] | H6 | As H5, with the relay laptop restarted by holding its power button | As H5. This is the only test of what the drive keeps after a power loss. |
 | [ ] | H7 | Lock one phone while hosts change, unlock it a minute later | It shows its own hand |
 | [ ] | H8 | Read a recovery code from one screen and type it on a tablet or phone keyboard | Accepted at the first attempt, whatever the keyboard does with case and spaces |
+| [ ] | H9 | As H5, with the player page open on a phone that has not joined. Stop the relay, enter the code there and start the relay again within 10 s. | The phone waits, then is in the room as one new player, without entering the code again |
+| [ ] | H10 | End the room on the host page, with the relay stopped just before, and start the relay again within 20 s. Keep the page open. | Phones say that the room has ended within a minute, not after 15 min |
 
 ## Votes and suggestions (M3)
 
@@ -105,6 +107,7 @@ Not possible yet: the managed service still runs one process. These need two, as
 | --- | --- | --- | --- | --- |
 | [ ] | [ ] | N1 | Kill the process that serves the room during a round, while another one runs | Same player in the same room by itself, without entering a code. Note how long it took. |
 | [ ] | [ ] | N2 | As N1, with the phone locked, and unlock it a minute later | As N1 |
+| [ ] | [ ] | N3 | As N1, with the player page open on a phone that has not joined. Enter the code right after the kill. | In the room within 20 s, once on the host page |
 
 ## Browsers and venue
 

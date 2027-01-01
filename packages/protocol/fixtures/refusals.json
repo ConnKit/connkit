@@ -1,0 +1,22 @@
+{
+  "description": "Bodies of HTTP answers that are not a success, and what a client reads in them. `unknown` is a code that is not in the registry. A `result` of null says nothing about the request, which is then treated as if the relay had not been reached: try again later. `retryable` is what each registered code means if the relay does not say.",
+  "retryable": {"MALFORMED": false, "VERSION_UNSUPPORTED": false, "UNKNOWN_OP": false, "TOO_LARGE": false, "FORBIDDEN": false, "NOT_FOUND": false, "HOST_AWAY": true, "INVALID_CREDENTIAL": false, "REPLACED": false, "MEMBER_AWAY": true, "HOST_ACTIVE": true, "STALE_HOST": false, "CONFLICT": false, "NOT_SAVED": true, "ALREADY_SUBMITTED": false, "COLLECTION_CLOSED": false, "CODE_TAKEN": false, "LIMIT_REACHED": false, "STALE_CLOCK": false, "EXPIRED": false, "CLOSED": false, "KICKED": false, "FULL": true, "BUSY": true, "RATE_LIMITED": true, "TOO_MANY_ROOMS": true, "INTERNAL": true},
+  "cases": [
+    {"name": "a-known-code-with-the-usual-flag", "text": "{\"code\":\"NOT_FOUND\",\"retryable\":false}", "result": {"code": "NOT_FOUND", "retryable": false}},
+    {"name": "the-flag-overrides-a-code-that-is-usually-final", "text": "{\"code\":\"EXPIRED\",\"retryable\":true}", "result": {"code": "EXPIRED", "retryable": true}},
+    {"name": "the-flag-overrides-a-code-that-is-usually-temporary", "text": "{\"code\":\"FULL\",\"retryable\":false}", "result": {"code": "FULL", "retryable": false}},
+    {"name": "an-older-relay-with-a-final-code", "text": "{\"code\":\"EXPIRED\"}", "result": {"code": "EXPIRED", "retryable": false}},
+    {"name": "an-older-relay-with-a-temporary-code", "text": "{\"code\":\"HOST_AWAY\"}", "result": {"code": "HOST_AWAY", "retryable": true}},
+    {"name": "a-flag-that-is-not-a-boolean-counts-as-absent", "text": "{\"code\":\"HOST_AWAY\",\"retryable\":\"false\"}", "result": {"code": "HOST_AWAY", "retryable": true}},
+    {"name": "an-unknown-final-code", "text": "{\"code\":\"NEW_CODE\",\"retryable\":false}", "result": {"code": "INTERNAL", "retryable": false, "unknown": "NEW_CODE"}},
+    {"name": "an-unknown-temporary-code", "text": "{\"code\":\"NEW_CODE\",\"retryable\":true}", "result": {"code": "INTERNAL", "retryable": true, "unknown": "NEW_CODE"}},
+    {"name": "an-unknown-code-without-a-flag", "text": "{\"code\":\"NEW_CODE\"}", "result": null},
+    {"name": "other-fields-are-ignored", "text": "{\"code\":\"NEW_CODE\",\"retryable\":false,\"later\":[1]}", "result": {"code": "INTERNAL", "retryable": false, "unknown": "NEW_CODE"}},
+    {"name": "a-flag-without-a-code", "text": "{\"retryable\":false}", "result": null},
+    {"name": "a-code-in-another-style-is-not-from-a-relay", "text": "{\"code\":\"invalid_request\",\"retryable\":false}", "result": null},
+    {"name": "a-numeric-code-is-not-from-a-relay", "text": "{\"code\":403,\"retryable\":false}", "result": null},
+    {"name": "a-page-of-something-in-between", "text": "<html>502 Bad Gateway</html>", "result": null},
+    {"name": "an-empty-body", "text": "", "result": null},
+    {"name": "a-list", "text": "[{\"code\":\"EXPIRED\",\"retryable\":false}]", "result": null}
+  ]
+}

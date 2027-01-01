@@ -22,6 +22,7 @@ async function enter(open: () => Promise<Participant<Voting> | undefined>): Prom
 }
 form.onsubmit = (event) => {
   event.preventDefault();
+  status.textContent = "Joining…"; // For a while, if the host or the relay is away.
   void enter(() => app.join(code.value));
 };
 void enter(() => app.resume(link));

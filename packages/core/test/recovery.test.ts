@@ -416,3 +416,80 @@ test("what happened while the store failed is stored later, so a restart neither
   assert.ok(typeof again === "object");
   assert.deepEqual(again.take()[0].roster.map(({ member }: { member: string }) => member), ["p2"]);
 });
+
+const KEY = "key-of-a-phone-that-hears-nothing";
+
+test("joining again with the same key is the same player, until the client has confirmed its welcome", () => {
+  const { relay, enter, room } = setup();
+  const r = room(0, 2);
+  const unused = ok(relay.join("quiz", r.code, KEY)).ticket;
+  const first = enter(ok(relay.join("quiz", r.code, KEY)).ticket);
+  assert.equal(enter(unused).frames[0].code, "INVALID_CREDENTIAL"); // One ticket at a time.
+  assert.equal(first.frames[0].id, "p1");
+  assert.equal(relay.metrics.resumes, 0);
+  // The welcome got lost.
+  const second = enter(ok(relay.resume(r.sessionId, KEY)).ticket);
+  assert.deepEqual([second.frames[0].id, first.closed, relay.metrics.resumes], ["p1", [4000, "REPLACED"], 1]);
+  r.host.socket.closed();
+  const third = enter(ok(relay.join("quiz", r.code, KEY)).ticket); // It is in already, so it need not wait for the host.
+  assert.deepEqual([third.frames[0].id, third.frames[0].status], ["p1", "suspended"]);
+  third.say({ op: "ping", t1: 1 });
+  assert.deepEqual(relay.resume(r.sessionId, KEY), { ok: false, code: "INVALID_CREDENTIAL" });
+  assert.deepEqual(relay.join("quiz", r.code, KEY), { ok: false, code: "HOST_AWAY" }); // Somebody new by now.
+});
+
+test("a seat that was asked for with a key is given up like any other when its ticket is not used", () => {
+  const { relay, room, wait } = setup();
+  const r = room(0, 1);
+  ok(relay.join("quiz", r.code, KEY));
+  wait(20_000);
+  ok(relay.join("quiz", r.code, KEY)); // Starts anew.
+  wait(29_999);
+  assert.deepEqual(relay.join("quiz", r.code), { ok: false, code: "FULL" });
+  wait(1);
+  assert.deepEqual(relay.resume(r.sessionId, KEY), { ok: false, code: "INVALID_CREDENTIAL" });
+  ok(relay.join("quiz", r.code));
+  assert.deepEqual([relay.stats.tickets, r.host.take()], [1, []]);
+});
+
+test("a key that is too short, or that the host has, is refused", () => {
+  const { relay, enter } = setup();
+  const own = "key-of-the-host".padEnd(32, ".");
+  const { code, ticket } = ok(relay.create("quiz", { key: own }));
+  enter(ticket);
+  assert.deepEqual(relay.join("quiz", code, "short"), { ok: false, code: "MALFORMED" });
+  assert.deepEqual(relay.join("quiz", code, own), { ok: false, code: "INVALID_CREDENTIAL" });
+});
+
+test("a player whose welcome was lost with the relay is found by the key at the next one, and its ID is not given out again", () => {
+  const before = setup();
+  const r = before.room();
+  before.enter(ok(before.relay.join("quiz", r.code, KEY)).ticket);
+  const after = setup({ world: { ...before.world, store: before.world.store } });
+  assert.equal(after.enter(ok(after.relay.join("quiz", r.code, KEY)).ticket).frames[0].id, "p1");
+  const host = after.resume(r.sessionId, r.host);
+  assert.ok(typeof host === "object");
+  host.say({ op: "ready", requestId: "r" });
+  assert.equal(after.enter(ok(after.relay.join("quiz", r.code)).ticket).frames[0].id, "p2");
+});
+
+test("a seat with a key whose admission cannot be saved does not stay taken", () => {
+  const s = setup();
+  const r = s.room(0, 1);
+  const { ticket } = ok(s.relay.join("quiz", r.code, KEY));
+  const { write } = s.world.store;
+  s.world.store.write = () => { throw new Error("disk full"); };
+  assert.equal(s.enter(ticket).frames[0].code, "NOT_SAVED");
+  s.world.store.write = write;
+  assert.equal(s.enter(ok(s.relay.join("quiz", r.code, KEY)).ticket).frames[0].op, "welcome");
+});
+
+test("whoever is kicked before hearing of its welcome is told so, and is not taken for somebody who never got in", () => {
+  const { relay, enter, room } = setup();
+  const r = room();
+  enter(ok(relay.join("quiz", r.code, KEY)).ticket);
+  r.host.say({ op: "kick", requestId: "k", member: "p1" });
+  assert.deepEqual(relay.resume(r.sessionId, KEY), { ok: false, code: "KICKED" });
+  assert.deepEqual(relay.join("quiz", r.code, KEY), { ok: false, code: "KICKED" });
+  ok(relay.join("quiz", r.code, KEY.toUpperCase())); // Coming back on purpose is allowed.
+});

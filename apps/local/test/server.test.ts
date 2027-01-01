@@ -68,6 +68,22 @@ test("discovery validates requests", async (t) => {
   assert.deepEqual(await status("/v1/sessions/unknown/resume", { credential: "x" }), [410, "EXPIRED"]);
   assert.deepEqual(await status("/v1/sessions/a%2Fb/resume", { credential: "x" }), [404, "NOT_FOUND"]);
   assert.equal((await fetch(`${origin}/v1/apps/quiz/rooms`)).status, 405);
+  // Whatever else an answer says, older clients go by its status and code.
+  const body = async (...args: Parameters<typeof post>) => (await post(...args)).body;
+  assert.deepEqual(await body("/v1/apps/quiz/joins", { code: created.body.code }), { code: "HOST_AWAY", retryable: true });
+  assert.deepEqual(await body("/v1/apps/quiz/joins", { code: "ZZZZZZ" }), { code: "NOT_FOUND", retryable: false });
+  assert.deepEqual(await body("/v1/sessions/unknown/resume", { credential: "x" }), { code: "EXPIRED", retryable: false });
+  assert.deepEqual(await body("/v1/apps/quiz/rooms", "{"), { code: "MALFORMED", retryable: false });
+});
+
+test("a client that sends no key for joining gets the same answer as ever, one that does is told that it counts", async (t) => {
+  const { post, enter } = await serve(t);
+  const { code } = await enter();
+  const old = await post("/v1/apps/quiz/joins", { code });
+  assert.deepEqual([old.status, Object.keys(old.body).sort()], [200, ["relayUrl", "sessionId", "ticket"]]);
+  const key = "k".repeat(32);
+  assert.equal((await post("/v1/apps/quiz/joins", { code, key })).body.keyed, true);
+  for (const bad of ["short", "k".repeat(129), 5]) assert.equal((await post("/v1/apps/quiz/joins", { code, key: bad })).status, 400);
 });
 
 test("only files inside the folder are served", async (t) => {
@@ -221,7 +237,7 @@ test("no seat is promised that has no socket left for it", async (t) => {
   const other = await enter();
   assert.equal((await post("/v1/apps/quiz/joins", { code: host.code })).status, 200);
   const refused = await post("/v1/apps/quiz/joins", { code: host.code });
-  assert.deepEqual([refused.status, refused.body.code, server.relay.stats.tickets], [503, "FULL", 1]);
+  assert.deepEqual([refused.status, refused.body.code, server.relay.stats.tickets], [503, "BUSY", 1]);
   other.socket.close();
   await other.closed;
   while (server.metrics().sockets > 1) await sleep(1);
@@ -233,7 +249,7 @@ test("a member can return even when no seat is left for newcomers, and heartbeat
   const host = await enter();
   const player = await enter(host.code);
   const idle = await enter(host.code);
-  assert.equal((await post("/v1/apps/quiz/joins", { code: host.code })).body.code, "FULL");
+  assert.equal((await post("/v1/apps/quiz/joins", { code: host.code })).body.code, "BUSY");
   player.socket.close();
   await player.closed;
   while (server.metrics().sockets > 2) await sleep(1);

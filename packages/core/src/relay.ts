@@ -67,9 +67,11 @@ const MARKS = 16;
 const CLAIMS = 8;
 /** Secrets of earlier hosts to remember, two for each. */
 const RETIRED = 32;
+/** Keys of kicked members to remember. */
+const KICKED = 32;
 /** Until the next attempt to store something that has already happened. */
 const RETRY_MS = 1_000;
-/** Shortest secret that a claimant, or the creator of a room, may choose for itself. */
+/** Shortest secret that a client may choose for itself: a claimant, the creator of a room, or someone who joins. */
 const CLAIM_CHARS = 32;
 
 /** Close code for every deliberate disconnect. The preceding `error` frame and the close reason carry the code. */
@@ -113,6 +115,8 @@ type Seat = {
   /** For the welcome that is about to be sent. */
   next?: { resume: string; extra: Partial<Welcome> } | undefined;
   ticket?: string | undefined;
+  /** The digest of the secret with which the member joined, if it brought one. */
+  key?: string;
   cancelGrace?: (() => void) | undefined;
 };
 type Session = {
@@ -124,6 +128,8 @@ type Session = {
   recovery: string | null; retired: readonly string[];
   transfer?: { proof: string; cancel: () => void } | undefined;
   claims: string[];
+  /** Digests with which members joined who were kicked before they were known to have heard that they are in. Only in memory. */
+  kicked: readonly string[];
   /** When the room ends unless a host is ready before, on this relay's clock. Null while it is active. */
   deadline: number | null;
   /** What the store does not know yet because it failed: another deadline than this one, and members who are gone. */
@@ -268,7 +274,7 @@ export class Relay {
   #track(app: string, code: string, state: RoomState): Session {
     const session: Session = {
       app, code, state, seats: new Map(), secrets: new Map(), marks: new Set(), egress: new Bucket(this.#clock, this.#limits.egressRate),
-      collections: undefined!, recovery: null, retired: [], claims: [], deadline: null, stored: null, owed: new Set(), cancelRetry: () => {}, cancelWait: () => {}, outage: false,
+      collections: undefined!, recovery: null, retired: [], claims: [], kicked: [], deadline: null, stored: null, owed: new Set(), cancelRetry: () => {}, cancelWait: () => {}, outage: false,
     };
     session.collections = this.#collections(session, []);
     // Only a restored room can find its code in use. Its members come back by session, and newcomers reach the other room.
@@ -349,11 +355,23 @@ export class Relay {
     return true;
   }
 
-  join(app: string, rawCode: string): Result<Allocated> {
+  /** `secret` is one that the client makes up. The same one gets another ticket for the same seat after a lost answer or welcome. */
+  join(app: string, rawCode: string, secret?: string): Result<Allocated> {
     const session = this.#find(app, rawCode);
     if (typeof session === "string") return { ok: false, code: session };
+    if (secret !== undefined && secret.length < CLAIM_CHARS) return { ok: false, code: "MALFORMED" };
+    const credential = secret === undefined ? undefined : this.#ids.digest(secret);
+    const known = credential === undefined ? undefined : session.secrets.get(credential);
+    if (known === HOST) return { ok: false, code: "INVALID_CREDENTIAL" };
+    if (credential !== undefined && session.kicked.includes(credential)) return { ok: false, code: "KICKED" };
+    if (known !== undefined) return this.#grant(session, known, credential);
     const { reserved, error } = this.#apply(session, { type: "reserve" });
-    return reserved === undefined ? { ok: false, code: error ?? "INTERNAL" } : this.#grant(session, reserved);
+    if (reserved === undefined) return { ok: false, code: error ?? "INTERNAL" };
+    if (credential !== undefined) {
+      this.#seat(session, reserved).key = credential;
+      this.#keepSecrets(session, reserved, [credential]);
+    }
+    return this.#grant(session, reserved, credential);
   }
 
   #find(app: string, rawCode: string): Session | ErrorCode {
@@ -370,7 +388,7 @@ export class Relay {
     const credential = this.#ids.digest(secret);
     const member = session.secrets.get(credential);
     if (member !== undefined) return this.#grant(session, member, credential);
-    return { ok: false, code: session.retired.includes(credential) ? "STALE_HOST" : "INVALID_CREDENTIAL" };
+    return { ok: false, code: session.retired.includes(credential) ? "STALE_HOST" : session.kicked.includes(credential) ? "KICKED" : "INVALID_CREDENTIAL" };
   }
 
   /**
@@ -415,9 +433,9 @@ export class Relay {
       farewell(connection, code);
     };
     this.#strangers.add(refuse);
-    const release = ({ session, member, credential }: Grant, code: ErrorCode) => {
+    const release = ({ session, member }: Grant, code: ErrorCode) => {
       refuse(code);
-      if (credential === undefined || session.state.status === "pending") this.#apply(session, { type: "expire", member }); // The seat depended on this ticket.
+      this.#vacate(session, member);
     };
     const cancel = this.#clock.after(this.#limits.helloMs, () => refuse("INVALID_CREDENTIAL"));
 
@@ -495,13 +513,17 @@ export class Relay {
     const ticket = this.#ids.ticket();
     const cancel = this.#clock.after(this.#limits.ticketMs, () => {
       this.#redeem(ticket);
-      // A seat that has a secret does not depend on this ticket, but a room that never had a host does.
-      if (credential === undefined || session.state.status === "pending") this.#apply(session, { type: "expire", member });
+      this.#vacate(session, member);
     });
     this.#grants.set(ticket, { session, member, credential, cancel, ...(adopts ? { adopts } : {}) });
     if (adopts) session.claims.push(ticket);
     else seat.ticket = ticket;
     return { ok: true, sessionId: session.state.session, code: session.code, ticket, host: member === HOST };
+  }
+
+  /** Gives up a seat that nobody has taken yet, and the room if that is its host's. Such a seat depends on its ticket. */
+  #vacate(session: Session, member: string): void {
+    if (session.state.status === "pending" || session.state.participants.get(member) === "reserved") this.#apply(session, { type: "expire", member });
   }
 
   /** Single use. A ticket names a session, never a code, so it cannot reach a room that later reuses the code. */
@@ -540,7 +562,7 @@ export class Relay {
         this.#store.create({ session: id, app, code, capacity, joined, epoch, generation, deadline: null, recovery, retired }, [record]);
       } else this.#store.write(authorityOf(state), (tx) => {
         tx.member(record);
-        if (credential === undefined) tx.room({ joined: state.joined }); // Or a restarted relay could give out this ID again.
+        if (state.participants.get(member) === "reserved") tx.room({ joined: state.joined }); // Or a restarted relay could give out this ID again.
         if (adopts) tx.room({ generation: state.generation + 1, retired });
       });
     });
@@ -557,7 +579,7 @@ export class Relay {
     connection.enter((then) => this.#store.settled(session, then), usage && ((bytes) => usage.delivered(app, bytes)));
   }
 
-  #bind({ session, member, credential, adopts }: Grant, connection: Outlet): void {
+  #bind({ session, member, adopts }: Grant, connection: Outlet): void {
     this.#enter(connection, session);
     const seat = session.seats.get(member)!;
     const replaced = seat.socket;
@@ -569,7 +591,7 @@ export class Relay {
       this.#counts.adoptions++;
       if (seat.ticket !== undefined) this.#redeem(seat.ticket);
       this.#endTransfer(session);
-    } else if (credential !== undefined && session.state.status !== "pending") {
+    } else if (session.state.status !== "pending" && session.state.participants.get(member) !== "reserved") {
       this.#counts.resumes++;
       if (replaced) this.#counts.replaced++;
     }
@@ -950,6 +972,8 @@ export class Relay {
     if (!seat) return;
     seat.cancelGrace?.();
     if (seat.ticket !== undefined) this.#redeem(seat.ticket);
+    // Or its client, which may only know that its connection failed, would take the key for unused and join again.
+    if (code === "KICKED" && seat.key !== undefined && seat.secrets.includes(seat.key)) session.kicked = [...session.kicked, seat.key].slice(-KICKED);
     this.#keepSecrets(session, member, []);
     this.#unbind(session, member);
     session.seats.delete(member);

@@ -3,7 +3,7 @@ import {
   type ClientFrame, type Json, type Reply, type Role, type ServerFrame, type Target, type Welcome,
 } from "@connkit/protocol";
 import { RelayClock } from "./clock.ts";
-import { ConnKitError, type ErrorCode, type ErrorDetails, type Messages } from "./errors.ts";
+import { ConnKitError, detailsOf, type ErrorCode, type ErrorDetails, type Messages } from "./errors.ts";
 import type { Platform } from "./platform.ts";
 
 /** `PAUSED` means that this side is connected and the recipient is not. Whatever is not `SENT` is dropped, never sent later. */
@@ -13,10 +13,15 @@ export type Ticket = { url: string; ticket: string };
 
 export const TIMEOUT_MS = 10_000;
 /** A lost network answers nothing, so while reconnecting it is better to start over soon. The rest suits slow networks. */
-const RETRY_TIMEOUT_MS = { first: 2_500, rest: 5_000 };
+export const RETRY_TIMEOUT_MS = { first: 2_500, rest: 5_000 };
 const RETRY_MS = { first: 250, most: 8_000 };
-/** Attempts to deliver a goodbye that was requested while reconnecting. */
-const FAREWELL_ATTEMPTS = 6;
+/** How long to wait after a number of failures in a row, so that many clients do not come back at once. */
+export function retryDelay(platform: Platform, failures: number): number {
+  const most = Math.min(RETRY_MS.first * 2 ** failures, RETRY_MS.most);
+  return most / 2 + (platform.random() * most) / 2;
+}
+/** How long to go on trying to deliver a goodbye, and to wait for the answer to each. */
+const FAREWELL_MS = { all: 60_000, answer: 5_000 };
 
 /** Pings find dead connections, which browsers do not report, and are samples for the clock. */
 const PING_MS = 2_000;
@@ -30,8 +35,11 @@ const FROZEN_MS = 1_000;
 
 /** Unsent bytes at which `send` reports BACKPRESSURE instead of growing the browser's queue. */
 const MAX_BUFFERED = 256 * 1024;
-/** Nothing the client could retry changes these. */
+/** Codes that end an open connection's membership. Any other `error` there is about one message. */
 const TERMINAL: ReadonlySet<ErrorCode> = new Set(["CLOSED", "EXPIRED", "KICKED", "REPLACED", "STALE_HOST", "INVALID_CREDENTIAL", "VERSION_UNSUPPORTED", "NOT_FOUND", "LIMIT_REACHED"]);
+
+/** Whether a refusal says that trying again is over. An answer that makes no sense, as of a venue's login page, says nothing. */
+export const isFinal = ({ code, retryable }: ConnKitError): boolean => retryable === false && code !== "INVALID_DATA";
 
 type Unnumbered<F> = F extends unknown ? Omit<F, "v" | "requestId"> : never;
 /** A frame that gets a reply, before it has a request ID. */
@@ -66,7 +74,7 @@ export class Session {
   #welcome: Welcome | undefined;
   #state: ConnectionState = "reconnecting";
   /** Why there is no connection to make a request on. */
-  #reason: ErrorCode = "DISCONNECTED";
+  #reason: [code: ErrorCode, details?: ErrorDetails | undefined] = ["DISCONNECTED"];
   #socket: WebSocket | undefined;
   #requests = 0;
   #reconnects = 0;
@@ -74,9 +82,9 @@ export class Session {
   #backlog: (() => void)[] | undefined = [];
   /** Requests waiting for the next connection, in the order in which they were made. */
   readonly #waiting = new Set<{ again: () => void; reject: (error: ConnKitError) => void }>();
-  /** Requested by the application while there was no socket to say it on. */
-  #farewell: "leave" | "close" | undefined;
-  #farewellAttempts = 0;
+  /** Requested by the application and not yet confirmed by the relay. `requestId` is that of the latest attempt. */
+  #farewell: { op: "leave" | "close"; until: number; failures: number; requestId?: string } | undefined;
+  #cancelFarewell = () => {};
   #cancelPing = () => {};
   #cancelWatch = () => {};
   #watching = false;
@@ -88,10 +96,10 @@ export class Session {
   readonly #asked = new Set<number>();
   #drift: number;
 
-  static async connect(ticket: Ticket, options: SessionOptions): Promise<Session> {
+  static async connect(ticket: Ticket, options: SessionOptions, timeoutMs = TIMEOUT_MS): Promise<Session> {
     const session = new Session(options);
     try {
-      await session.#attempt(ticket, TIMEOUT_MS);
+      await session.#attempt(ticket, timeoutMs);
     } catch (error) {
       session.#stopWaking();
       throw error;
@@ -152,7 +160,7 @@ export class Session {
 
   /** Resolves with the relay's answer, which may take `waitMs` longer than usual. Fails if the connection is lost first. */
   request(body: Request, waitMs = 0): Promise<Reply> {
-    if (this.#state !== "online") return Promise.reject(this.error(this.#reason));
+    if (this.#state !== "online") return Promise.reject(this.error(...this.#reason));
     const requestId = `r${++this.#requests}`;
     const frame = { v: 1, requestId, ...body } as ClientFrame;
     // The relay cannot answer a frame beyond its limit. It would drop the connection, again with every attempt.
@@ -180,19 +188,19 @@ export class Session {
     });
   }
 
-  /** Ends the session from this side. Nothing is delivered afterwards. */
+  /**
+   * Ends the session from this side. Nothing is delivered afterwards. Goes on in the background until the relay has
+   * confirmed it, or the relay would hold the seat, or the whole room, until its grace period is over.
+   */
   end(op: "leave" | "close"): void {
     const before = this.#state;
     this.#stop("DISCONNECTED");
     this.#handlers = undefined;
     if (this.#backlog) this.#backlog.length = 0;
-    if (before === "online") this.#sayGoodbye(op);
-    // Otherwise the relay would hold the seat, or the whole room, until its grace period is over.
-    if (before === "reconnecting") {
-      this.#farewell = op;
-      this.#farewellAttempts = FAREWELL_ATTEMPTS;
-      this.#hurry();
-    }
+    if (before === "closed") return;
+    this.#farewell = { op, until: this.#platform.now() + FAREWELL_MS.all, failures: 0 };
+    if (before === "online") this.#sayGoodbye();
+    else this.#hurry();
   }
 
   // One socket, from its ticket to its loss.
@@ -245,7 +253,7 @@ export class Session {
     const again = this.#welcome !== undefined;
     this.#socket = socket;
     this.#welcome = welcome;
-    if (this.#farewell) return this.#sayGoodbye(this.#farewell);
+    if (this.#farewell) return this.#sayGoodbye();
     // Before the first ping, which makes the relay forget the previous secret.
     this.#options.remember(welcome.resume);
     this.#state = "online";
@@ -264,6 +272,7 @@ export class Session {
   #unbind(): void {
     this.#cancelPing();
     this.#cancelWatch();
+    this.#cancelFarewell();
     this.#asked.clear();
     const socket = this.#socket;
     this.#socket = undefined;
@@ -272,14 +281,21 @@ export class Session {
     socket.close();
   }
 
-  #sayGoodbye(op: "leave" | "close"): void {
-    this.#farewell = undefined;
-    if (this.#socket?.readyState === 1) this.#transmit({ v: 1, op, requestId: `r${++this.#requests}` });
-    this.#unbind(); // The browser sends what is queued before it closes.
+  /** The relay may stop before it has read this or stored it, so only its answer counts. */
+  #sayGoodbye(): void {
+    const farewell = this.#farewell!;
+    if (this.#socket?.readyState !== 1) return this.#lose();
+    farewell.requestId = `r${++this.#requests}`;
+    this.#transmit({ v: 1, op: farewell.op, requestId: farewell.requestId });
+    this.#cancelFarewell = this.#platform.after(FAREWELL_MS.answer, () => this.#lose());
   }
 
   /** The connection failed but the membership may not have. */
   #lose(): void {
+    if (this.#farewell) {
+      this.#unbind();
+      return void this.#reconnect(this.#farewell.failures++);
+    }
     if (this.#state !== "online") return;
     this.#unbind();
     this.#state = "reconnecting";
@@ -288,12 +304,11 @@ export class Session {
     void this.#reconnect();
   }
 
-  async #reconnect(): Promise<void> {
+  async #reconnect(failures = 0): Promise<void> {
     let hurried = false;
-    for (let attempt = 0; ; attempt++) {
-      const most = Math.min(RETRY_MS.first * 2 ** attempt, RETRY_MS.most);
+    for (let attempt = failures; ; attempt++) {
       if (!hurried) await new Promise<void>((resolve) => {
-        const cancel = this.#platform.after(most / 2 + (this.#platform.random() * most) / 2, resolve);
+        const cancel = this.#platform.after(retryDelay(this.#platform, attempt), resolve);
         this.#hurry = () => {
           cancel();
           resolve();
@@ -309,15 +324,15 @@ export class Session {
         };
       });
       interrupted.catch(() => {});
-      if (this.#farewell && this.#farewellAttempts-- === 0) this.#farewell = undefined;
+      if (this.#farewell && this.#platform.now() >= this.#farewell.until) this.#farewell = undefined;
       if (this.#done) return;
       const timeoutMs = attempt === 0 ? RETRY_TIMEOUT_MS.first : RETRY_TIMEOUT_MS.rest;
       let ticket: Ticket;
       try {
         ticket = await Promise.race([this.#options.renew(this.welcome.resume, timeoutMs), interrupted]);
       } catch (error) {
-        const { code } = error as ConnKitError;
-        if (TERMINAL.has(code)) return this.#fail(code);
+        const refusal = error as ConnKitError;
+        if (isFinal(refusal)) return this.#fail(refusal.code, detailsOf(refusal));
         continue;
       }
       if (this.#done) return;
@@ -326,9 +341,9 @@ export class Session {
         this.#hurry = () => {};
         return;
       } catch (error) {
-        const { code } = error as ConnKitError;
+        const refusal = error as ConnKitError;
         // A ticket can expire on a slow network or be overtaken by a newer one. Only the secret decides.
-        if (TERMINAL.has(code) && code !== "INVALID_CREDENTIAL") return this.#fail(code);
+        if (isFinal(refusal) && refusal.code !== "INVALID_CREDENTIAL") return this.#fail(refusal.code, detailsOf(refusal));
       }
     }
   }
@@ -338,28 +353,28 @@ export class Session {
   }
 
   /** The membership is over. */
-  #fail(code: ErrorCode): void {
+  #fail(code: ErrorCode, details?: ErrorDetails): void {
     this.#farewell = undefined;
     if (this.#state === "closed") return this.#unbind();
-    this.#stop(code);
+    this.#stop(code, details);
     this.#unbind();
     this.#deliver(() => {
       const handlers = this.#handlers;
       this.#handlers = undefined;
-      handlers?.close(this.error(code));
+      handlers?.close(this.error(code, details));
     });
   }
 
-  #stop(code: ErrorCode): void {
+  #stop(code: ErrorCode, details?: ErrorDetails): void {
     if (this.#state === "closed") return;
     this.#state = "closed";
-    this.#reason = code;
+    this.#reason = [code, details];
     this.#cancelPing();
     this.#cancelWatch();
     this.#stopWaking();
     this.clock.stop();
-    this.#rejectAll(code);
-    for (const { reject } of this.#waiting) reject(this.error(code));
+    this.#rejectAll(code, details);
+    for (const { reject } of this.#waiting) reject(this.error(code, details));
     this.#waiting.clear();
     this.#options.remember(undefined);
   }
@@ -428,11 +443,17 @@ export class Session {
     return pending;
   }
 
-  #rejectAll(code: ErrorCode): void {
-    for (const requestId of [...this.#pending.keys()]) this.#settle(requestId)!.reject(this.error(code));
+  #rejectAll(code: ErrorCode, details?: ErrorDetails): void {
+    for (const requestId of [...this.#pending.keys()]) this.#settle(requestId)!.reject(this.error(code, details));
   }
 
   #receive(frame: ServerFrame): void {
+    if (this.#farewell) {
+      if (!("requestId" in frame) || frame.requestId !== this.#farewell.requestId) return;
+      if (frame.op === "error" && frame.retryable) return this.#lose();
+      this.#farewell = undefined;
+      return this.#unbind();
+    }
     if (this.#state !== "online") return;
     this.#cancelWatch();
     const isHost = this.welcome.role === "host";

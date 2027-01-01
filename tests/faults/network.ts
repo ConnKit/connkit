@@ -1,7 +1,7 @@
 import { JournalStore, MemoryStore, Relay, type Clock, type Ids, type Limits, type RelaySocket, type Store } from "@connkit/core";
 import { FakeClock, FakeDatabase, sequentialIds } from "@connkit/core/testing";
 import { HOST_RELAY_PATH } from "@connkit/protocol";
-import { discover, roomOf, route } from "@connkit/transport";
+import { discover, roomOf, route, type Answer, type Route } from "@connkit/transport";
 import { createClientOn, type Client, type ClientOptions } from "../../packages/sdk/src/client.ts";
 import type { Platform } from "../../packages/sdk/src/platform.ts";
 import type { AppEvents } from "../../packages/sdk/src/rooms.ts";
@@ -27,7 +27,10 @@ export function random(seed: number): () => number {
 export class Network {
   readonly clock = new FakeClock(1_000);
   readonly random: () => number;
+  /** What stands between devices and the relay's HTTP side: a relay of another version, or a server that routes requests. */
+  front: (target: Route, body: string, relay: (body: string) => Answer) => Answer = (_, body, relay) => relay(body);
   readonly #limits: Partial<Limits>;
+  readonly #sockets: number;
   readonly #ids: Ids = sequentialIds();
   /** Either outlives the relay process, as a disk does. The whole suite runs with each of the two. */
   readonly #disk = process.env.CONNKIT_STORE === "database" ? undefined : new MemoryStore();
@@ -35,9 +38,10 @@ export class Network {
   readonly #devices: Device[] = [];
   #process: { relay: Relay; store: Store; crash: () => void } | undefined;
 
-  constructor(options: { seed?: number; limits?: Partial<Limits> } = {}) {
+  constructor(options: { seed?: number; limits?: Partial<Limits>; /** That the relay can have, as a real one counts them. */ sockets?: number } = {}) {
     this.random = random(options.seed ?? 1);
     this.#limits = options.limits ?? {};
+    this.#sockets = options.sockets ?? Infinity;
     this.boot();
   }
 
@@ -47,6 +51,11 @@ export class Network {
   }
   get store(): Store {
     return this.#process!.store;
+  }
+  /** Whether the relay could not give a socket to everyone who has a ticket and one more. */
+  get full(): boolean {
+    const { stats, metrics } = this.relay;
+    return metrics.timing.sockets + stats.strangers + stats.tickets >= this.#sockets;
   }
   get running(): boolean {
     return this.#process !== undefined;
@@ -248,7 +257,7 @@ export class Device {
           if (!network.running) return reject(new Error("connection refused"));
           const target = route(url.pathname)!;
           const room = roomOf(network.relay, target, body);
-          const { status, body: answer } = discover(network.relay, target, body, false);
+          const { status, body: answer } = network.front(target, body, (text) => discover(network.relay, target, text, network.full));
           const reply = () => void clock.after(this.#delay("down"), this.#local(() => {
             if (this.#state !== "up" || (this.loseAnswers > 0 && this.loseAnswers--)) return;
             cancel();
@@ -302,7 +311,8 @@ class Link {
     this.dead = wire.state() === "cut";
     this.#carry("up", () => {
       if (!network.running) return this.#carry("down", () => this.#close(1006, ""));
-      this.#peer = network.relay.connect({
+      const { relay } = network;
+      const peer = relay.connect({
         send: (text) => {
           this.#carry("down", () => {
             if (this.readyState !== 1) return;
@@ -318,6 +328,13 @@ class Link {
           network.clock.after(0, () => this.#peer?.closed());
         },
       }, host ? { host: true } : undefined);
+      // A process that has died hears nothing more, or it would go on writing to the store.
+      const alive = () => network.running && network.relay === relay;
+      this.#peer = peer && {
+        receive: (text) => void (alive() && peer.receive(text)),
+        pong: (id) => void (alive() && peer.pong(id)),
+        closed: () => void (alive() && peer.closed()),
+      };
       if (this.#peer) this.#carry("down", () => {
         this.readyState = 1;
         this.onopen?.();

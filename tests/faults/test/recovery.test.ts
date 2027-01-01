@@ -204,6 +204,66 @@ test("leaving while disconnected still releases the seat, and stops trying if it
   assert.equal(phones[1]!.log.at(-1), "host away");
 });
 
+test("a room that is ended at any moment around the end of its relay is over at the next one, and nobody else is disturbed", async () => {
+  for (let before = 0; before <= 60; before += 3) {
+    for (const killed of [true, false]) {
+      const network = new Network({ seed: before + 1 });
+      const { laptop, room, phones } = await party(network, 1);
+      const other = await party(network, 1);
+      room.close();
+      await network.run(before);
+      if (!killed && network.store.durability === "disk") network.relay.stop();
+      network.crash();
+      await network.run(5_000);
+      network.boot();
+      await network.run(30_000);
+      const where = `${killed ? "killed" : "stopped"} ${before} ms after the end`;
+      assert.deepEqual(network.relay.rooms.map(({ session }) => session), [other.room.sessionId], where);
+      assert.match(phones[0]!.log.at(-1)!, /^(CLOSED|EXPIRED)$/, where);
+      assert.equal(other.room.connected, true, where);
+      // Nothing is repeated once it has been confirmed.
+      const sent = laptop.sent.length;
+      await network.run(60_000);
+      assert.equal(laptop.sent.length, sent, where);
+    }
+  }
+});
+
+test("an end that vanishes in a dead connection is repeated without waiting for the relay to notice", async () => {
+  const network = new Network();
+  const { laptop, room } = await party(network, 1);
+  laptop.cut(); // This connection is dead for good, and nobody is told.
+  laptop.restore();
+  room.close();
+  await network.run(10_000); // Less than the 30 s after which the relay gives up a silent socket.
+  assert.equal(network.relay.stats.rooms, 0);
+});
+
+test("a player who leaves as the relay dies does not keep the seat", async () => {
+  const network = new Network();
+  const { room, phones } = await party(network, 2);
+  phones[0]!.player.leave();
+  network.crash(); // What is still on its way is lost with it.
+  await network.run(3_000);
+  network.boot();
+  await network.run(20_000);
+  assert.deepEqual([...room.players.keys()], ["p2"]);
+});
+
+test("a host that ends its room after another device took over does not end it", async () => {
+  const network = new Network();
+  const { laptop, room } = await party(network, 1);
+  const credential = await network.until(room.recoveryCode());
+  laptop.cut();
+  await network.run(31_000);
+  const next = await network.until(network.device(LAN).client<App>().adopt(room.code, credential));
+  await network.until(next.ready({ restart: true }));
+  room.close();
+  laptop.restore();
+  await network.run(70_000);
+  assert.deepEqual([next.connected, network.relay.stats.rooms], [true, 1]);
+});
+
 test("a quarter of 40 phones lose their connection for 15 s", async (t) => {
   const network = new Network({ seed: 9 });
   const { room, heard, phones } = await party(network, 40);

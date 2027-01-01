@@ -2,6 +2,7 @@
 import json
 import math
 import pathlib
+import re
 
 FIXTURES = pathlib.Path(__file__).resolve().parents[2] / "packages/protocol/fixtures"
 RELAY_FIELDS = {"from", "seq", "epoch", "receivedAt", "estimatedSentAt", "uncertaintyMs"}
@@ -109,12 +110,31 @@ def classify(text):
     return {"ok": True, "frame": {"v": 1, "op": op, **{key: raw[key] for key in KEEP[op] if key in raw}}}
 
 
+def refusal(text, registry):
+    """What an HTTP answer that is not a success says, or None if it says nothing about the request."""
+    try:
+        raw = json.loads(text, parse_constant=no_constant)
+    except ValueError:
+        return None
+    code = raw.get("code") if isinstance(raw, dict) else None
+    if not isinstance(code, str) or not re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", code, re.ASCII):
+        return None
+    said = raw["retryable"] if isinstance(raw.get("retryable"), bool) else None
+    if code in registry:
+        return {"code": code, "retryable": registry[code] if said is None else said}
+    return None if said is None else {"code": "INTERNAL", "retryable": said, "unknown": code}
+
+
+refusals = json.loads((FIXTURES / "refusals.json").read_text(encoding="utf-8"))
+for case in refusals["cases"]:
+    assert refusal(case["text"], refusals["retryable"]) == case["result"], case["name"]
+
 cases = json.loads((FIXTURES / "client-frames.json").read_text(encoding="utf-8"))["cases"]
 for case in cases:
     assert classify(case["text"]) == case["result"], case["name"]
 
 count = 0
-for name in ("room", "recovery", "adoption", "collections"):
+for name in ("room", "recovery", "adoption", "collections", "joins"):
     steps = json.loads((FIXTURES / f"{name}.json").read_text(encoding="utf-8"))["steps"]
     last_at = last_seq = 0
     secrets = set()
