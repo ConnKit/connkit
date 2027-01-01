@@ -16,7 +16,7 @@ const poll = await room.createPoll({ prompt: "Which song next?", choices: ["A", 
 
 // Participant
 const participant = await app.join(room.code);
-participant.onCollection((question) => void question.submit("A"));
+await participant.questions.find((question) => question.id === poll.id)!.submit("A");
 
 // Host, later
 const { counts, total } = await poll.close();

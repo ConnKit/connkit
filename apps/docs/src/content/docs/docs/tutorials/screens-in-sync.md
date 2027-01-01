@@ -120,6 +120,7 @@ import { app, byId, stop, type Saved } from "./shared";
 const room = await app.resumeHost().then((found) => found ?? app.host()).catch(stop);
 let board: Saved = { shown: "", queue: [] };
 let busy = true;
+let restored = false;
 
 /** Saves for this page first, then shows it to everyone. */
 async function change(next: Saved) {
@@ -165,7 +166,8 @@ byId("next").onclick = () => {
 
 room.onChange(show);
 // A save that was cut off may or may not have arrived. Saving again makes both copies certain.
-room.onConnection((state) => void (state === "online" && change(board)));
+// Not before the checkpoint is loaded, or an empty board would replace it.
+room.onConnection((state) => void (state === "online" && restored && change(board)));
 room.onClose((error) => void (byId("status").textContent = error.message));
 
 const url = room.joinUrl("join/");
@@ -174,7 +176,9 @@ byId("link").textContent = url;
 
 // After a reload there is a checkpoint. In a new room there is none yet.
 const saved = await room.getCheckpoint().catch(stop);
-await change(saved?.data ?? board);
+board = saved?.data ?? board;
+restored = true;
+await change(board);
 if (room.status === "restoring") await room.ready({ restart: saved === undefined });
 ```
 

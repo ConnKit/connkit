@@ -85,7 +85,7 @@ Your code sees less than that:
 - The host has `room.status`, which is `active` or `restoring`. After a lost connection the SDK calls `ready` by itself, because the app still has its memory. After `resumeHost()` or `adopt()` your app has to do it. See [Reconnection](/docs/concepts/reconnection/#the-host-calls-ready).
 - A participant has `player.hostOnline`, which is true only while the room is active, and `player.onHostChange()`.
 
-The 15 minutes start when the room stops being active. A host that returns without getting ready does not extend them.
+The 15 minutes start when the room stops being active. A host that returns has 2 minutes to get ready, even if the 15 run out meanwhile. If it does not get ready, the room is suspended again, and ends at once if the time is over.
 
 ## Seats
 

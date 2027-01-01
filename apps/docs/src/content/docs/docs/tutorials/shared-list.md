@@ -28,7 +28,8 @@ interface List {
     remove: number;
   };
   output: { refused: string };
-  state: { items: Item[] };
+  /** `nextId` only goes up, so the ID of a removed item is never used again. */
+  state: { items: Item[]; nextId: number };
 }
 
 export const MAX_TEXT = 80;
@@ -171,13 +172,13 @@ import { draw, listen, type Actions } from "./view";
 const room = await app.resumeHost().then((found) => found ?? app.host()).catch(stop);
 // After a reload, the relay still has the list that everyone sees.
 let items: Item[] = room.state?.items ?? [];
+let nextId = room.state?.nextId ?? 1;
 let problem = "";
 
 /** False if there is no space. */
 function add(text: string): boolean {
   if (items.length >= MAX_ITEMS) return false;
-  const id = Math.max(0, ...items.map((item) => item.id)) + 1;
-  change([...items, { id, text, done: false }]);
+  change([...items, { id: nextId++, text, done: false }]);
   return true;
 }
 const done = (id: number, done: boolean) => change(items.map((item) => (item.id === id ? { ...item, done } : item)));
@@ -214,7 +215,7 @@ async function publish() {
   try {
     while (outdated && room.connected) {
       outdated = false;
-      await room.setState({ items });
+      await room.setState({ items, nextId });
     }
     problem = "";
   } catch (error) {
@@ -245,6 +246,8 @@ if (room.status === "restoring") await room.ready({ restart: true });
 JavaScript runs one listener at a time, and the relay delivers inputs in one order. So `change` never meets a half-finished change from someone else, and no locking is needed.
 
 `publish` sends the whole list each time. The relay stores it, gives it to everyone, and hands it to whoever joins later. If ten requests arrive while one update is on its way, a single further update covers them all.
+
+A request can still be on its way when its item is removed. `nextId` keeps it from hitting a newer item that got the same number.
 
 ## 4. Send requests from the other devices
 

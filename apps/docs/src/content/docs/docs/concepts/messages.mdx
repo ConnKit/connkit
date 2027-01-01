@@ -138,15 +138,17 @@ export const app = createClient<Bar>({ appId: "bar" });
 /** Participant. Resolves once the host has the order. */
 export function order(player: Participant<Bar>, drink: string): Promise<void> {
   const id = player.nextInputId(); // Once for each tap, not for each attempt.
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const attempt = () => void player.send("order", { id, drink });
     const timer = setInterval(attempt, 3_000);
-    const stop = player.on("ordered", (answer) => {
-      if (answer.id !== id) return;
+    const done = (settle: () => void) => {
       clearInterval(timer);
-      stop();
-      resolve();
-    });
+      stopListening();
+      stopWatching();
+      settle();
+    };
+    const stopListening = player.on("ordered", (answer) => void (answer.id === id && done(resolve)));
+    const stopWatching = player.onClose((error) => done(() => reject(error)));
     attempt();
   });
 }

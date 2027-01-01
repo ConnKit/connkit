@@ -100,9 +100,13 @@ const participant = await createClient<Orders>({ appId: "orders" }).join("K7M2QX
 
 const open = new Map<string, string>();
 participant.on("accepted", ({ id }) => void open.delete(id));
-participant.onHostChange((online) => {
-  if (online) for (const [id, item] of open) participant.send("order", { id, item });
-});
+const flush = () => {
+  for (const [id, item] of open) participant.send("order", { id, item });
+};
+participant.onConnection((state) => void (state === "online" && flush()));
+participant.onHostChange((online) => void (online && flush()));
+const timer = setInterval(flush, 10_000); // For a loss that neither side noticed
+participant.onClose(() => clearInterval(timer));
 export function order(item: string) {
   const id = participant.nextInputId();
   open.set(id, item);
@@ -140,7 +144,7 @@ participant.onState(render);
 
 ### participant.questions
 
-`readonly Question[]`. Open polls and boxes that this participant may answer, oldest first. See [`Question`](/docs/reference/collections/#question).
+`readonly Question[]`. Open polls and boxes that this participant may answer, in the order in which they became available to them. See [`Question`](/docs/reference/collections/#question).
 
 ### participant.onCollection(listener)
 
@@ -156,7 +160,7 @@ There is a question to show. Unlike `onState`, this is also called for those tha
 onCollectionEnd(listener: (question: Question, reason: "closed" | "revoked") => void): Unsubscribe
 ```
 
-The question takes no more answers from this participant. `closed`: its time ran out or the host closed it. `revoked`: the participant left the group it was meant for.
+The question takes no more answers from this participant. `closed`: its time ran out or the host closed it. `revoked`: the participant was taken out of the group it was meant for. If that happened while this device was offline, the reason is `closed` too.
 
 ```ts title="participant.ts"
 import type { Question } from "@connkit/sdk";

@@ -69,7 +69,7 @@ Each `welcome` brings a new secret. Keep only the newest. When the connection is
 The relay replaces secrets in two steps, so that a `welcome` that gets lost costs nothing:
 
 1. With `welcome` the relay knows two secrets: the one that led to this connection, and the new one.
-2. With the client's next frame, whatever it is, only the new one remains.
+2. With the client's next frame, whatever it is, the relay stores the new one and drops the older. If it cannot store that, both stay valid until a later frame.
 
 So store the new secret first, and then send a frame at once. A `ping` is the natural choice. A client that never sends anything leaves the older secret valid.
 

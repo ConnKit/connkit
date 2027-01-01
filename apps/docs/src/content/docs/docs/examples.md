@@ -40,7 +40,8 @@ The host opens a round, and every phone enables its button at the same moment. T
 
 - **Events in both directions**, each with a validator: [`game.ts`](https://github.com/ConnKit/connkit/blob/main/examples/buzzer/src/game.ts)
 - **The rules as one pure function**, which can replay a saved round: [`round.ts`](https://github.com/ConnKit/connkit/blob/main/examples/buzzer/src/round.ts)
-- **Scheduled opening** with `clock.at`, and `room.mark` to know that no earlier press is still on its way: [`host.ts`](https://github.com/ConnKit/connkit/blob/main/examples/buzzer/src/host.ts)
+- **Scheduled opening** with `clock.at`: [`player.ts`](https://github.com/ConnKit/connkit/blob/main/examples/buzzer/src/player.ts)
+- **`room.mark`** to know that no earlier press is still on its way: [`host.ts`](https://github.com/ConnKit/connkit/blob/main/examples/buzzer/src/host.ts)
 
 An option lets the host allow for each phone's network delay, with ties when two presses are too close to call. [Make timing fair](/docs/guides/fair-timing/) explains that. To start smaller, [build a buzzer](/docs/tutorials/buzzer/) yourself.
 

@@ -32,17 +32,21 @@ None of this is instant. The SDK notices a dead connection within about 4 second
 
 ## Define the messages
 
-The idea that keeps both sides simple: the host never sends a change such as "request 3 was received". It sends each participant the full list of their requests. That one message is the confirmation, the update and the way to catch up.
+The idea that keeps both sides simple: the host never sends a change such as "request 3 was received". It sends each participant the full list of their latest requests. That one message is the confirmation, the update and the way to catch up.
 
 ```ts title="shared.ts"
 import { createClient, ConnKitError } from "@connkit/sdk";
+
+/** Requests kept for each participant. This bounds the messages and the checkpoint, which have size limits. */
+export const MAX_REQUESTS = 3;
+export const MAX_TEXT = 200;
 
 export type HelpRequest = { id: string; text: string; done: boolean };
 export type Entry = HelpRequest & { memberId: string };
 
 export interface Desk {
   input: { ask: { id: string; text: string } };
-  /** Everything this participant has asked for, as the host has saved it. */
+  /** The latest requests of this participant, as the host has saved them. */
   output: { mine: HelpRequest[] };
   state: { waiting: number };
   checkpoint: { entries: Entry[] };
@@ -56,7 +60,7 @@ export const app = createClient<Desk>({
       ask(data) {
         const { id, text } = data as Record<string, unknown>;
         if (typeof id !== "string" || id.length > 64) throw new Error("Expected an ID");
-        if (typeof text !== "string" || text.trim() === "" || text.length > 200) throw new Error("Expected text");
+        if (typeof text !== "string" || text.trim() === "" || text.length > MAX_TEXT) throw new Error("Expected text");
         return { id, text: text.trim() };
       },
     },
@@ -72,7 +76,7 @@ export const canRetry = (error: unknown) => error instanceof ConnKitError && err
 
 ```ts title="host.ts"
 import type { Player } from "@connkit/sdk";
-import { app, byId, canRetry, describe, type Desk, type Entry } from "./shared";
+import { app, byId, canRetry, describe, MAX_REQUESTS, type Desk, type Entry } from "./shared";
 
 const status = byId("status");
 const retry = byId<HTMLButtonElement>("retry");
@@ -83,8 +87,11 @@ async function start(): Promise<void> {
   let entries: readonly Entry[] = [];
   /** What the relay has confirmed. Participants hear of nothing else. */
   let saved: readonly Entry[] = [];
+  /** False while `entries` is still empty after a reload. Saving then would erase the checkpoint. */
+  let restored = room.status === "active";
 
   const sync = (player: Player<Desk>) => {
+    if (!restored) return;
     const mine = saved.filter(({ memberId }) => memberId === player.id);
     player.send("mine", mine.map(({ id, text, done }) => ({ id, text, done })));
   };
@@ -127,18 +134,26 @@ async function start(): Promise<void> {
 
   room.on("ask", (player, { id, text }) => {
     // The same ID from the same participant is a repeat. Confirm it again, but do not add it again.
-    if (!entries.some((entry) => entry.memberId === player.id && entry.id === id)) {
-      entries = [...entries, { id, text, done: false, memberId: player.id }];
+    const own = entries.filter(({ memberId }) => memberId === player.id);
+    if (!own.some((entry) => entry.id === id)) {
+      const oldest = own.length < MAX_REQUESTS ? undefined : own.find(({ done }) => done);
+      if (own.length >= MAX_REQUESTS && !oldest) return; // The participant page does not send that many.
+      entries = [...entries.filter((entry) => entry !== oldest), { id, text, done: false, memberId: player.id }];
       show();
     }
     void commit(() => sync(player));
   });
   room.onJoin(sync);
+  room.onLeave(({ id }) => {
+    entries = entries.filter(({ memberId }) => memberId !== id);
+    show();
+    if (restored) void commit(() => {});
+  });
   room.onPresence((player, link) => {
     if (link === "online") sync(player); // They missed what was sent meanwhile.
   });
   room.onConnection((state) => {
-    if (state === "online") void commit(syncAll); // This side missed things too.
+    if (state === "online" && restored) void commit(syncAll); // This side missed things too.
   });
   room.onChange(show);
   room.onError((error) => console.warn(error.code, error.event));
@@ -148,9 +163,9 @@ async function start(): Promise<void> {
 
   if (room.status === "restoring") {
     const checkpoint = await room.getCheckpoint();
-    entries = saved = checkpoint?.data.entries ?? [];
-    await publish();
-    syncAll();
+    entries = (checkpoint?.data.entries ?? []).filter(({ memberId }) => room.players.has(memberId));
+    restored = true;
+    await commit(syncAll); // If the connection is lost here, the next "online" does it again.
     await room.ready({ restart: checkpoint === undefined }); // From here on requests arrive.
   }
   byId("code").textContent = room.code;
@@ -172,6 +187,7 @@ open();
 Points to keep when you adapt it:
 
 - All listeners are added before the first `await` that follows getting the room. Otherwise messages can arrive before anyone listens.
+- Nothing is saved before the checkpoint has been loaded. The connection can be lost and come back during a restore too, and the `restored` flag keeps that from replacing the saved queue with an empty one.
 - After a short outage the host still has its variables. The SDK calls `onConnection("online")` first and then lets inputs flow again by itself. Only a host that was reloaded or has taken over has to call `ready`.
 - `resumeHost` rejects with `STALE_HOST` if another device has taken over. The code shows that. Do not catch it and open a new room, or there are two hosts.
 - `room.onChange` is called for everything that the host shows about the room, so one `show` function is enough.
@@ -180,7 +196,7 @@ Points to keep when you adapt it:
 
 ```ts title="participant.ts"
 import type { HelpRequest } from "./shared";
-import { app, byId, canRetry, describe } from "./shared";
+import { app, byId, canRetry, describe, MAX_REQUESTS, MAX_TEXT } from "./shared";
 
 type Helped = NonNullable<Awaited<ReturnType<typeof app.resume>>>;
 
@@ -219,7 +235,10 @@ function use(participant: Helped): void {
   let mine: readonly HelpRequest[] = [];
   const pending = loadPending(participant.sessionId);
 
+  /** The host keeps only so many, so wait until one is done. */
+  const full = () => pending.size + mine.filter(({ done }) => !done).length >= MAX_REQUESTS;
   const show = () => {
+    ask.querySelector("button")!.disabled = full();
     status.textContent = !participant.connected ? "Reconnecting…"
       : !participant.hostOnline ? "Waiting for the host…"
       : `${participant.state?.waiting ?? 0} people are waiting for help`;
@@ -256,13 +275,14 @@ function use(participant: Helped): void {
 
   ask.onsubmit = (event) => {
     event.preventDefault();
-    if (text.value.trim() === "") return;
+    if (text.value.trim() === "" || full()) return;
     pending.set(participant.nextInputId(), text.value);
     savePending(participant.sessionId, pending);
     text.value = "";
     flush();
     show();
   };
+  text.maxLength = MAX_TEXT; // The host refuses more, and would never confirm it.
   ask.hidden = false;
   flush(); // Left over from before a reload.
   show();

@@ -101,7 +101,7 @@ If the participant's connection is lost at the same moment, `onError` gets `MEMB
 kick(): Promise<void>
 ```
 
-Removes the participant, connected or not. They get `KICKED`, and `onLeave` is called here. They can join again as someone new while the room is open. Rejects with `NOT_FOUND` if they have left already.
+Removes the participant, connected or not. They get `KICKED`, or `INVALID_CREDENTIAL` if they were offline and come back later, and `onLeave` is called here. They can join again as someone new while the room is open. Rejects with `NOT_FOUND` if they have left already.
 
 ### room.onJoin(listener)
 
@@ -205,8 +205,12 @@ Resolves once the relay has added the participant. They stay in the group throug
 
 ```ts title="room.ts"
 room.onJoin(async (player) => {
-  await room.addToGroup(room.players.size % 2 ? "red" : "blue", player);
-  room.group("red").send("playing", { song: 1 });
+  try {
+    await room.addToGroup(room.players.size % 2 ? "red" : "blue", player);
+    room.group("red").send("playing", { song: 1 });
+  } catch (error) {
+    console.warn(error); // For example if they have left already
+  }
 });
 ```
 
@@ -230,7 +234,7 @@ setState(data: State): Promise<{ revision: number }>
 
 Replaces the public state. Every participant gets it, and newcomers and returning ones get the latest one with their connection. It is replaced as a whole, not merged. Up to 32 KiB of JSON.
 
-Resolves once the relay has stored it. Calls are processed one after the other, and the data is copied when you call, so you can go on changing your object.
+Resolves once the relay has stored it. Calls are processed one after the other, and each sends the data as it was when you called. Do not change the object afterwards, since `room.state` returns that same object. Pass a new one each time.
 
 | Rejects with | When |
 | --- | --- |
@@ -293,7 +297,7 @@ Rejects with `INCOMPATIBLE` if this version of the app cannot use it. `error.cau
 
 `"active" | "restoring"`. A new room is `active`. It is `restoring` after `resumeHost` and `adopt` until `ready`, and during a `transfer`. Meanwhile participants see `hostOnline` as false, their messages are refused and nobody can join. You can send, set the state and change groups.
 
-A room that stays `restoring`, or without a host, ends with `EXPIRED` 15 minutes after it was last active.
+A room without a ready host ends with `EXPIRED` 15 minutes after it was last active. A host that returns shortly before that still gets 2 minutes to call `ready`.
 
 ### room.ready(options?)
 

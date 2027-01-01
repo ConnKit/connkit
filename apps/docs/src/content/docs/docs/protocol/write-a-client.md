@@ -74,6 +74,7 @@ This file has no dependencies. It works in Node.js 24 and in current browsers.
 
 ```js title="client.js"
 const TERMINAL = new Set(["CLOSED", "EXPIRED", "KICKED", "REPLACED", "STALE_HOST", "LIMIT_REACHED", "VERSION_UNSUPPORTED"]);
+const LEAVE_MS = 60_000;
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const secret = () => Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) => byte.toString(16).padStart(2, "0")).join("");
 
@@ -93,7 +94,8 @@ export async function join({ endpoint, appId, code, onMessage, onState = () => {
   let samples = [];
   let clockEpoch;
   let welcomed = false; // Ever.
-  let leaving; // The frame that gives up the seat.
+  let leaving = false; // Giving up the seat.
+  let goodbye = () => {}; // Sends that on the current connection.
   let leaveBy = Infinity;
 
   async function post(path, body) {
@@ -133,12 +135,15 @@ export async function join({ endpoint, appId, code, onMessage, onState = () => {
   function connect({ relayUrl, ticket }, ready) {
     const url = new URL(relayUrl, endpoint);
     url.protocol = url.protocol.replace("http", "ws");
+    if (new URL(endpoint).protocol === "https:" && url.protocol !== "wss:") throw new Refused("INVALID_DATA", true);
     return new Promise((resolve, reject) => {
       const ws = new WebSocket(url);
-      let pinging, silence;
+      let pinging, silence, leavingTimer;
       const end = (settle, value) => {
         clearTimeout(pinging);
         clearTimeout(silence);
+        clearTimeout(leavingTimer);
+        goodbye = () => {};
         ws.onopen = ws.onmessage = ws.onclose = null;
         ws.onerror = () => {};
         ws.close();
@@ -159,7 +164,11 @@ export async function join({ endpoint, appId, code, onMessage, onState = () => {
       expectFrame(5_000);
       ws.onerror = () => {}; // A close event follows.
       ws.onopen = () => ws.send(JSON.stringify({ v: 1, op: "hello", ticket }));
-      ws.onclose = lose;
+      ws.onclose = ({ reason }) => { // Says why if the last error frame got lost.
+        if (!TERMINAL.has(reason)) return lose();
+        if (socket) end(resolve, reason);
+        else end(reject, new Refused(reason, true));
+      };
       ws.onmessage = ({ data }) => {
         const frame = JSON.parse(data);
         expectFrame(4_000);
@@ -171,7 +180,11 @@ export async function join({ endpoint, appId, code, onMessage, onState = () => {
             if (frame.clockEpoch !== clockEpoch) samples = [];
             clockEpoch = frame.clockEpoch;
             ping(7);
-            if (leaving) return ws.send(leaving);
+            goodbye = () => {
+              ws.send(JSON.stringify({ v: 1, op: "leave", requestId: "bye" }));
+              leavingTimer = setTimeout(lose, 5_000); // No answer, so try on a new connection.
+            };
+            if (leaving) return goodbye();
             ready();
             onStatus(frame.status);
             if (frame.state) onState(frame.state.data);
@@ -206,7 +219,7 @@ export async function join({ endpoint, appId, code, onMessage, onState = () => {
   async function run(ready) {
     const giveUp = performance.now() + 20_000;
     for (let failures = 0; ; failures++) {
-      if (performance.now() > leaveBy) return "LEFT"; // The relay ends the seat by itself after a while.
+      if (performance.now() > leaveBy) return "UNCONFIRMED"; // The relay ends the seat by itself after a while.
       try {
         const reason = await connect(await getTicket(), () => {
           failures = 0;
@@ -242,12 +255,18 @@ export async function join({ endpoint, appId, code, onMessage, onState = () => {
       const middle = fastest.toSorted((a, b) => a.offset - b.offset)[1];
       return middle && performance.now() + middle.offset;
     },
-    /** Gives up the seat. Resolves once the relay has confirmed it. */
+    /** Gives up the seat. True once it is gone, and false if the relay has not confirmed that within a minute. */
     async leave() {
-      leaving ??= JSON.stringify({ v: 1, op: "leave", requestId: "bye" });
-      leaveBy = performance.now() + 60_000;
-      socket?.send(leaving);
-      await ended.promise;
+      if (!leaving) {
+        leaving = true;
+        leaveBy = performance.now() + LEAVE_MS;
+        goodbye();
+      }
+      let timer;
+      const late = new Promise((resolve) => { timer = setTimeout(resolve, LEAVE_MS, "UNCONFIRMED"); });
+      const reason = await Promise.race([ended.promise, late]);
+      clearTimeout(timer);
+      return reason !== "UNCONFIRMED";
     },
   };
 }

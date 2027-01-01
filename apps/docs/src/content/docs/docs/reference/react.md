@@ -150,7 +150,7 @@ function useParticipant<A extends AppEvents>(player: Participant<A>): Participan
 | `connected` | `boolean` | This device is connected to the relay |
 | `hostOnline` | `boolean` | As [`participant.hostOnline`](/docs/reference/participant/#participanthostonline) |
 | `state` | `StateOf<A> \| undefined` | The public state, from the first render on |
-| `questions` | `readonly QuestionView[]` | Open questions, oldest first |
+| `questions` | `readonly QuestionView[]` | Open questions, in the order in which they became available to this participant |
 
 `QuestionView` has `id`, `kind`, `prompt`, `choices`, `closesAt`, `submitted`, `remaining` and `submit(data)` of a [`Question`](/docs/reference/collections/#question).
 

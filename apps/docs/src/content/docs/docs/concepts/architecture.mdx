@@ -64,7 +64,7 @@ room.on("turn", (player, { by }) => {
   if (next < 1 || next > LAST) return void player.send("refused", "There is no such slide.");
   slide = next;
   document.body.textContent = `Slide ${slide}`;
-  void room.setState({ slide });
+  room.setState({ slide }).catch(console.error);
 });
 await room.setState({ slide });
 console.log("Join with", room.code);
@@ -101,12 +101,16 @@ declare function readSensor(): Promise<number>;
 const app = createClient<Climate>({ appId: "climate", endpoint: "http://192.168.1.5:4000" });
 const sensor = await app.join("GREENHOUSE");
 
-sensor.onClose((error) => console.error("The room is over:", error.message));
-setInterval(async () => {
+const report = async () => {
   const celsius = await readSensor();
   const result = sensor.send("reading", { celsius });
   if (result !== "SENT") console.warn("Skipped a reading:", result);
-}, 10_000);
+};
+const timer = setInterval(() => report().catch(console.error), 10_000);
+sensor.onClose((error) => {
+  clearInterval(timer);
+  console.error("The room is over:", error.message);
+});
 ```
 
 If the program is restarted, it joins as a new participant. To keep its seat it needs a [store](/docs/concepts/reconnection/#a-store-of-your-own).

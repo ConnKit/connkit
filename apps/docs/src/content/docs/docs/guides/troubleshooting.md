@@ -152,7 +152,7 @@ If a host gets it with few messages, they are large: a room may deliver 8 MiB pe
 Go through these in order:
 
 1. **Was it sent?** Log what `send` returns. Anything but `SENT` was dropped. `SENT` itself means only that it left this device.
-2. **Was it refused?** `onError` shows `RATE_LIMITED`, or `INVALID_DATA` if your own validator threw. `error.event` has the event name.
+2. **Was it refused?** `onError` shows `RATE_LIMITED`, or `INVALID_DATA` if your own validator threw. For the latter, `error.event` has the event name.
 3. **Was anyone listening?** Add listeners before the first `await` that follows getting the room. Messages that arrive earlier are not kept.
 
    ```ts
@@ -183,7 +183,7 @@ If `participant.state` is `undefined`, the host has not called `setState` yet, i
 | --- | --- | --- |
 | `FULL` from `join` | All places in this room are taken. Someone who lost the connection keeps theirs for 90 seconds. | Open the room with a larger `maxPlayers`. The default is 100, the local relay allows 250. |
 | `FULL` from `host` | The relay has no space for another room. The local relay holds 64. | End rooms that are not needed |
-| `FULL` from `createPoll` or `createCollection` | 8 questions are open | Close one |
+| `FULL` from `createPoll` or `createCollection` | 8 questions are open, or the room has had 1,000 | Close one, or open a new room after 1,000 |
 | `BUSY` | The relay has no connection to spare at the moment. It can change within seconds. | Try again shortly. `join` already does so for 20 seconds. |
 
 All of them are `retryable`, but a full room may stay full, so `join` reports that at once instead of waiting.

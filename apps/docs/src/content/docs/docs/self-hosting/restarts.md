@@ -35,7 +35,7 @@ With `--data`, whatever the relay has confirmed is in the file. When `checkpoint
 
 Time has these consequences:
 
-- The [clock epoch](/docs/reference/clock/#clockstatus) changes. Functions that were planned with `clock.at` do not run. Plan them again after `onConnection` says `online`.
+- The [clock epoch](/docs/reference/clock/#clockstatus) changes. Functions that were planned with `clock.at` are cancelled when the device connects again. Until then they can still run, so cancel them yourself if they must not. Plan them again after `onConnection` says `online`.
 - Polls and boxes close at the time of day at which they would have closed. If that passed while the relay was off, they close when it starts.
 - `seq` of inputs starts again, with a higher `epoch`.
 
@@ -67,7 +67,7 @@ A room's data is deleted from the file when the room ends, and answers 30 minute
 
 The relay waits for the drive with each change and does nothing else meanwhile. A slow drive therefore also delays messages and the time stamps of inputs. `--stats` shows it as [`commitMs`](/docs/self-hosting/cli/#statistics).
 
-If a change cannot be stored, the caller gets `NOT_SAVED`, nothing changes, and the reason is printed on standard error. Live messages continue.
+If a state, a checkpoint, a group change, a kick, a recovery code or an answer cannot be stored, the caller gets `NOT_SAVED`, nothing changes, and the reason is printed on standard error. What the relay has to do anyway, such as releasing a seat, it does at once and stores later. Live messages continue.
 
 A drive that confirms writes before they are safe can still lose the last ones in a power cut.
 

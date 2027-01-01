@@ -28,7 +28,7 @@ The relay gives each participant an ID such as `p7`. It is `player.id` on both s
 
 - The ID stays the same through lost connections, and when another device takes over as host. It also stays when the participant's app restarts and [resumes](/docs/concepts/reconnection/#after-a-reload-or-restart), as after a reload in a browser.
 - It is never given to anyone else in the same room, so a late reply cannot reach the wrong person.
-- It means nothing outside the room. In the next room the same device gets another ID.
+- It means nothing outside the room. Every room counts from `p1`, so the same ID in another room is somebody else.
 
 An ID stands for one seat, not for a person. Someone who leaves and joins again, or opens the app a second time, is a new participant. ConnKit has no accounts and no names. If you want names, for people or for devices, have the participant send one and let the host keep it:
 

@@ -54,12 +54,15 @@ async function attach(room: HostRoom<Slides>): Promise<HostRoom<Slides>> {
     slide = Math.min(SLIDES - 1, Math.max(0, slide + by));
     room.setState({ slide }).catch(console.error);
   });
+  const begin = async () => {
+    await room.setState({ slide });
+    // All there is to restore is the public state, so no checkpoint is needed.
+    if (room.status === "restoring") await room.ready({ restart: true });
+  };
   room.onConnection((state) => {
-    if (state === "online") room.setState({ slide }).catch(console.error);
+    if (state === "online") begin().catch(console.error);
   });
-  await room.setState({ slide });
-  // All there is to restore is the public state, so no checkpoint is needed.
-  if (room.status === "restoring") await room.ready({ restart: true });
+  await begin().catch(console.error); // If the connection was lost, the next "online" does it again.
   return room;
 }
 
@@ -75,6 +78,7 @@ void connection.open(async () => {
 `connection.open` runs your function and keeps the room that it returns.
 
 - Add all listeners for app logic inside that function, before the first `await` that follows getting the room. Nothing is missed then.
+- Once it has a room, return it even if a later step fails, as `attach` does. If it throws instead, the connection forgets a room that is still open on the relay.
 - It may return `undefined`, which means that there is no room to return to.
 - It never rejects. An error ends up in the connection's state.
 - Calling it while a room is open or opening does nothing. Two quick clicks on "Create" open one room.
@@ -104,7 +108,7 @@ function Presentation({ room }: { room: HostRoom<Slides> }) {
   const { connected, players, state } = useHost(room);
   return (
     <>
-      <p role="status">{connected ? `${players.length} connected` : "Reconnecting…"}</p>
+      <p role="status">{connected ? `${players.filter(({ online }) => online).length} connected` : "Reconnecting…"}</p>
       <p>Join with {room.code} at {room.joinUrl("join/")}</p>
       <h1>Slide {(state?.slide ?? 0) + 1}</h1>
       <ul>
