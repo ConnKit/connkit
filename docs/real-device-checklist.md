@@ -105,9 +105,9 @@ Use a managed service test environment that supports room takeover. The [M5 stag
 
 | iOS | Android | ID | Do | Expect |
 | --- | --- | --- | --- | --- |
-| [ ] | [ ] | N1 | Kill the process that serves the room during a round, while another one runs | Same player in the same room by itself, without entering a code. Note how long it took. |
-| [ ] | [ ] | N2 | As N1, with the phone locked, and unlock it a minute later | As N1 |
-| [ ] | [ ] | N3 | As N1, with the player page open on a phone that has not joined. Enter the code right after the kill. | In the room within 30 s, once on the host page |
+| [x] | [ ] | N1 | Kill the process that serves the room during a round, while another one runs | Same player in the same room by itself, without entering a code. Note how long it took. |
+| [x] | [ ] | N2 | As N1, with the phone locked, and unlock it a minute later | As N1 |
+| [x] | [ ] | N3 | As N1, with the player page open on a phone that has not joined. Enter the code right after the kill. | In the room within 30 s, once on the host page |
 
 ## Browsers and venue
 
@@ -124,3 +124,6 @@ Newest first. Note failures too, and link an issue or a fix.
 
 | Date | Commit | IDs | Devices, OS and browser versions, network | Result |
 | --- | --- | --- | --- | --- |
+| 2027-01-01 | `8fb4979` | N3 | iPhone, latest iOS, Chrome. The host was a laptop browser. | Passed after the fix in #16. One submit, in 21.6 s after the kill, one player. Another relay had taken the room over after 15.8 s. |
+| 2027-01-01 | `10ddf1d` | N3 | As above | Failed. `join` gave up after about 20 s and the code had to be submitted again. In 28.8 s after the kill, one player. Fixed in #16. |
+| 2027-01-01 | `10ddf1d` | N1, N2 | As above, with a laptop browser tab as the second player | Passed. Same players, without the code. Another relay had taken the room over after 15.1 s (N1) and 14.7 s (N2). |
