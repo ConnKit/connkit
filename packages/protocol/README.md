@@ -1,5 +1,7 @@
 # @connkit/protocol
 
+> **Beta.** Names, limits and behaviour can [still change](https://connkit.dev/docs/project/status/).
+
 The ConnKit wire format, version 1: JSON over HTTP and WebSocket. The package has types, validators, the error registry and [fixtures](fixtures) that do not depend on TypeScript. The SDK and the relay both use it. An app needs only [`@connkit/sdk`](https://connkit.dev/docs/reference/client/).
 
 Use the protocol directly to connect a program for which there is no SDK:

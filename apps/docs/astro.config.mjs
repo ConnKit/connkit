@@ -11,6 +11,7 @@ export default defineConfig({
       description: "Connect phones, screens and other devices in a few lines of code.",
       logo: { src: "./src/assets/logo.svg", alt: "" },
       favicon: "/logo.svg",
+      components: { SiteTitle: "./src/components/SiteTitle.astro" },
       social: [{ icon: "github", label: "GitHub", href: "https://github.com/ConnKit/connkit" }],
       editLink: { baseUrl: "https://github.com/ConnKit/connkit/edit/main/apps/docs/" },
       lastUpdated: true,

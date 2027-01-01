@@ -3,7 +3,9 @@ title: Project status
 description: What works in ConnKit today, how it was tested, and what nobody has tried yet.
 ---
 
-ConnKit is in early development. Phone testing has covered a few recovery checks with Chrome on one iPhone. Android and load testing are still open.
+**Everything in ConnKit is a beta right now:** the SDK, the React bindings, the relay with the `connkit` command, the protocol and the managed service. Anything can still change, also in ways that need a change in your app, and there is no promise of availability or support.
+
+Phone testing has covered a few recovery checks with Chrome on one iPhone. Android and load testing are still open.
 
 ## At a glance
 

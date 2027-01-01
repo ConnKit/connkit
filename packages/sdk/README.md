@@ -1,5 +1,7 @@
 # @connkit/sdk
 
+> **Beta.** Names, limits and behaviour can [still change](https://connkit.dev/docs/project/status/).
+
 Connect devices in a few lines of code. One app hosts a room, others join it with a code, and a [relay](https://connkit.dev/docs/self-hosting/relay/) carries messages and shared state between them.
 
 ```ts
