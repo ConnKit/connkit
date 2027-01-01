@@ -164,7 +164,7 @@ byId("down").onclick = () => void phone.send("step", -10);
 show();
 ```
 
-`app.join` can take a while. It keeps trying for up to 20 seconds if the screen or the relay is away, which is why the page starts with "Joining…".
+`app.join` can take a while. It keeps trying for up to 30 seconds if the screen or the relay is away, which is why the page starts with "Joining…".
 
 ## 4. Run it
 

@@ -23,7 +23,7 @@ const app = createClient({ appId: "parking" });
 declare function show(text: string, button?: { label: string; run: () => void }): void;
 
 export async function enter(code: string): Promise<void> {
-  show("Connecting…"); // Can take up to 20 s.
+  show("Connecting…"); // Can take up to 30 s.
   try {
     const player = (await app.resume(code)) ?? (await app.join(code));
     show(`You are ${player.id}`);
@@ -95,7 +95,7 @@ Both mean that there is no space, and both are retryable, but only one is worth 
 | Code | What is full | How long it lasts | `join()` |
 | --- | --- | --- | --- |
 | `FULL` | The room | Until somebody leaves. Nobody knows when. | Rejects at once |
-| `BUSY` | The relay's connections, including those it has just promised to others | Often seconds | Keeps trying for up to 20 seconds |
+| `BUSY` | The relay's connections, including those it has just promised to others | Often seconds | Keeps trying for up to 30 seconds |
 
 `FULL` also comes from `app.host()` if the relay has no space for another room, from `addToGroup` if the participant is in 16 groups already, and from collections if one of their [limits](/docs/concepts/collections/#limits) is reached.
 
@@ -107,7 +107,7 @@ A newer relay can have codes that your SDK has never heard of. You then get `INT
 
 | Call | Repeats on | Limit | Otherwise |
 | --- | --- | --- | --- |
-| `join()` | Anything retryable except `FULL`: unreachable, `HOST_AWAY`, `BUSY`, `RATE_LIMITED`, `INTERNAL` | 20 seconds | Rejects with the last reason |
+| `join()` | Anything retryable except `FULL`: unreachable, `HOST_AWAY`, `BUSY`, `RATE_LIMITED`, `INTERNAL` | 30 seconds | Rejects with the last reason |
 | `host()`, `adopt()` | Unreachable and `INTERNAL` | 3 attempts | Rejects. Others, such as `HOST_ACTIVE` or `CODE_TAKEN`, come at once. |
 | `resume()`, `resumeHost()` | Only a ticket that was overtaken | 3 attempts | Returns `undefined` if the room or seat is gone. Otherwise it rejects. |
 | A running app that lost its connection | Anything retryable | None, while the app runs | `onClose` with the reason |
