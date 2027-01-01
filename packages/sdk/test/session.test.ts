@@ -6,6 +6,8 @@ import { createClient, type ConnKitError } from "../src/index.ts";
 class FakeSocket {
   static OPEN = 1;
   static last: FakeSocket;
+  /** Whether it confirms goodbyes by itself. */
+  confirms = true;
   readyState = 1;
   bufferedAmount = 0;
   sent: any[] = [];
@@ -18,7 +20,7 @@ class FakeSocket {
   send(text: string) {
     const frame = JSON.parse(text);
     this.sent.push(frame);
-    if (frame.op === "close" || frame.op === "leave") setImmediate(() => this.onmessage?.({ data: JSON.stringify({ v: 1, op: "ack", requestId: frame.requestId }) }));
+    if (this.confirms && (frame.op === "close" || frame.op === "leave")) setImmediate(() => this.onmessage?.({ data: JSON.stringify({ v: 1, op: "ack", requestId: frame.requestId }) }));
   }
   close() {
     this.readyState = 3;
@@ -215,4 +217,53 @@ test("a refused request does not end the session, whatever the reason", async (t
   socket.deliver({ op: "error", code: "EXPIRED", message: "", retryable: false, requestId }, { op: "error", code: "EXPIRED", message: "", retryable: false, requestId: "r999" });
   await assert.rejects(asked, { code: "EXPIRED" });
   assert.equal(room.connected, true);
+});
+
+/** A host that has ended its room on a connection that says only what it is told to. */
+async function ending(t: TestContext, before?: (room: any) => void) {
+  const { entering, socket } = await dial(t, "host");
+  socket.deliver(welcome("host"));
+  const room = await entering;
+  await tick();
+  before?.(room);
+  await tick();
+  socket.confirms = false;
+  room.close();
+  const { requestId } = socket.sent.find(({ op }) => op === "close");
+  t.after(() => socket.onmessage?.({ data: JSON.stringify({ v: 1, op: "ack", requestId }) })); // If the test failed, it would go on trying.
+  /** Waits for the next connection, which confirms. Returns what was said on it. */
+  const again = async () => {
+    for (let i = 0; i < 200 && FakeSocket.last === socket; i++) await tick();
+    assert.notEqual(FakeSocket.last, socket, "it did not try again");
+    const next = FakeSocket.last;
+    next.onopen!();
+    next.deliver(welcome("host"));
+    await tick();
+    return next.sent.map(({ op }) => op);
+  };
+  return { socket, requestId, again };
+}
+
+test("the end of a room is not taken as confirmed by a refusal that asks to try again", async (t) => {
+  const { socket, requestId, again } = await ending(t);
+  socket.deliver({ op: "error", requestId, code: "NOT_SAVED", retryable: true });
+  assert.deepEqual(await again(), ["hello", "close"]);
+});
+
+test("the end of a room is not taken as confirmed by the late answer to an earlier request", async (t) => {
+  const { socket, requestId, again } = await ending(t, (room) => void room.setState(1).catch(() => {}));
+  const earlier = socket.sent.find(({ op }) => op === "state").requestId;
+  assert.notEqual(earlier, requestId);
+  socket.deliver({ op: "ack", requestId: earlier, revision: 1 });
+  assert.equal(socket.readyState, 1); // Still waiting.
+  socket.drop();
+  assert.deepEqual(await again(), ["hello", "close"]);
+});
+
+test("once the end of a room is confirmed nothing is repeated", async (t) => {
+  const { socket, requestId } = await ending(t);
+  socket.deliver({ op: "ack", requestId });
+  assert.equal(socket.readyState, 3);
+  await new Promise((resolve) => setTimeout(resolve, 400)); // The first repetition comes within 250 ms.
+  assert.equal(FakeSocket.last, socket);
 });

@@ -180,7 +180,8 @@ export function createClientOn<A extends AppEvents>(platform: Platform, options:
         const passing = error.retryable || stale || (seat.keyed === true && !dialling && !isFinal(error));
         // The host may see us already, and an older relay would take another attempt for somebody else.
         const safe = !dialling || stale || seat.keyed;
-        // A seat may become free much later or never, so the person should hear of it now. A full relay refuses a socket, which passes.
+        // A seat may become free much later or never, so the person should hear of it now. A relay that only lacks a socket
+        // says BUSY, or closes the socket with FULL. One from before M5 says FULL for both.
         const full = !dialling && error.code === "FULL";
         const left = until - platform.now() - LAST_ATTEMPT_MS;
         if (!passing || !safe || full || left <= 0) {

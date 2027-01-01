@@ -10,12 +10,12 @@ type Body = { code?: string; retryable?: unknown } | string;
 /** Answers one kind of request with this instead of asking the relay. */
 const refuse = (operation: string, body: Body): Front => (target, text, relay) =>
   target.operation === operation ? { status: 503, body: body as object } : relay(text);
-/** A relay from before M5. It neither says whether to retry nor knows keys for joining. */
+/** A relay from before M5. It neither says whether to retry nor knows keys for joining, and has one code for a full room and no socket. */
 const older: Front = (target, text, relay) => {
   const { key, ...request } = JSON.parse(text);
   const { status, body } = relay(JSON.stringify(target.operation === "joins" ? request : { ...request, key }));
-  const { retryable: _, ...rest } = body as { retryable?: boolean };
-  return { status, body: rest };
+  const { retryable: _, ...rest } = body as { retryable?: boolean; code?: string };
+  return { status, body: rest.code === "BUSY" ? { code: "FULL" } : rest };
 };
 const versions = { "this relay": ((_, text, relay) => relay(text)) as Front, "an older relay": older };
 
@@ -137,6 +137,20 @@ for (const [name, front] of Object.entries(versions)) {
     assert.equal(joins.length, 2);
   });
 }
+
+test("a join waits for a relay that has no socket to promise, although the room has space", async () => {
+  for (const [name, front] of Object.entries(versions)) {
+    const network = new Network({ sockets: 2 });
+    network.front = front;
+    const { room, joins } = await host(network, 50);
+    assert.ok(network.relay.join("test", room.code).ok); // Somebody who never uses the ticket, for 30 s.
+    await network.run(20_000);
+    const { error, ms } = await network.until(outcome(network, network.device(LAN).client().join(room.code)));
+    // An older relay does not say which of the two it is, so that is as it was.
+    if (front === older) assert.deepEqual([error?.code, ms < 100, joins], ["FULL", true, []], name);
+    else assert.deepEqual([error, ms > 9_000 && ms < 18_000, joins.length], [undefined, true, 1], `${name}: ${ms} ms`);
+  }
+});
 
 test("a relay that is too busy for another socket is asked again", async () => {
   const network = new Network({ limits: { strangers: 1 } });

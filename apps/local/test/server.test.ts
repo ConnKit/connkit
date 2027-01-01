@@ -237,7 +237,7 @@ test("no seat is promised that has no socket left for it", async (t) => {
   const other = await enter();
   assert.equal((await post("/v1/apps/quiz/joins", { code: host.code })).status, 200);
   const refused = await post("/v1/apps/quiz/joins", { code: host.code });
-  assert.deepEqual([refused.status, refused.body.code, server.relay.stats.tickets], [503, "FULL", 1]);
+  assert.deepEqual([refused.status, refused.body.code, server.relay.stats.tickets], [503, "BUSY", 1]);
   other.socket.close();
   await other.closed;
   while (server.metrics().sockets > 1) await sleep(1);
@@ -249,7 +249,7 @@ test("a member can return even when no seat is left for newcomers, and heartbeat
   const host = await enter();
   const player = await enter(host.code);
   const idle = await enter(host.code);
-  assert.equal((await post("/v1/apps/quiz/joins", { code: host.code })).body.code, "FULL");
+  assert.equal((await post("/v1/apps/quiz/joins", { code: host.code })).body.code, "BUSY");
   player.socket.close();
   await player.closed;
   while (server.metrics().sockets > 2) await sleep(1);

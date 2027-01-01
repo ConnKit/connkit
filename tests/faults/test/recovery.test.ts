@@ -229,6 +229,16 @@ test("a room that is ended at any moment around the end of its relay is over at 
   }
 });
 
+test("an end that vanishes in a dead connection is repeated without waiting for the relay to notice", async () => {
+  const network = new Network();
+  const { laptop, room } = await party(network, 1);
+  laptop.cut(); // This connection is dead for good, and nobody is told.
+  laptop.restore();
+  room.close();
+  await network.run(10_000); // Less than the 30 s after which the relay gives up a silent socket.
+  assert.equal(network.relay.stats.rooms, 0);
+});
+
 test("a player who leaves as the relay dies does not keep the seat", async () => {
   const network = new Network();
   const { room, phones } = await party(network, 2);

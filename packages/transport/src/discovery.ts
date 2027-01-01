@@ -7,7 +7,7 @@ import {
 export type Answer = { status: number; body: object };
 
 const STATUS: Partial<Record<ErrorCode, number>> = {
-  MALFORMED: 400, INVALID_CREDENTIAL: 401, NOT_FOUND: 404, HOST_AWAY: 409, STALE_HOST: 409, HOST_ACTIVE: 409, CODE_TAKEN: 409, FORBIDDEN: 403, KICKED: 403, EXPIRED: 410, TOO_LARGE: 413, RATE_LIMITED: 429, TOO_MANY_ROOMS: 429, LIMIT_REACHED: 429, INTERNAL: 500, FULL: 503,
+  MALFORMED: 400, INVALID_CREDENTIAL: 401, NOT_FOUND: 404, HOST_AWAY: 409, STALE_HOST: 409, HOST_ACTIVE: 409, CODE_TAKEN: 409, FORBIDDEN: 403, KICKED: 403, EXPIRED: 410, TOO_LARGE: 413, RATE_LIMITED: 429, TOO_MANY_ROOMS: 429, LIMIT_REACHED: 429, INTERNAL: 500, FULL: 503, BUSY: 503,
 };
 export const refusal = (code: ErrorCode): Answer => ({ status: STATUS[code] ?? 400, body: { code, retryable: ERRORS[code].retryable } satisfies Refusal });
 
@@ -22,7 +22,7 @@ export function route(path: string): Route | undefined {
 }
 
 /**
- * The JSON side of discovery, apart from HTTP. `full` tells whether a new seat could still get a socket. `session` is
+ * The JSON side of discovery, apart from HTTP. `full` tells that a new seat could not get a socket now. `session` is
  * the ID for a new room if it has been recorded already.
  */
 export function discover(relay: Relay, target: Route, text: string, full: boolean, joinOrigin?: string, session?: string): Answer {
@@ -45,7 +45,7 @@ export function discover(relay: Relay, target: Route, text: string, full: boolea
     if (!adopted.ok) return refusal(adopted.code);
     return { status: 200, body: { ...seat(adopted), code: adopted.code, ...reach } satisfies CreatedRoom };
   }
-  if (full) return refusal("FULL");
+  if (full) return refusal("BUSY");
   if (operation === "rooms") {
     const { maxPlayers, key, code } = body;
     if (!(maxPlayers === undefined || typeof maxPlayers === "number") || !(key === undefined || isSecret(key)) || !(code === undefined || typeof code === "string")) return refusal("MALFORMED");

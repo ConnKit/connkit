@@ -283,7 +283,7 @@ These settle questions raised by [ADR 0001](decisions/0001-transport.md#resolve-
 - A client that sends `close` or `leave` keeps the connection and waits for the confirmation. Without one it resumes and sends the request again. Repeating is harmless: a room ends once, and a seat is given up once.
 - Each of these confirms it:
   - `ack` with the `requestId` of the request.
-  - A close reason or an `error` frame before the welcome that is final, such as CLOSED, KICKED or STALE_HOST.
+  - A close reason or an `error` frame before the welcome that is final, such as CLOSED, KICKED or STALE_HOST. The exception is INVALID_CREDENTIAL before the welcome. It is about the ticket, so the client asks for another one.
   - A final refusal to resume, such as EXPIRED after a room has ended, or INVALID_CREDENTIAL after a seat was given up. STALE_HOST means that another device runs the room, which is not this client's to end any more.
 - A lost connection confirms nothing, whatever was sent before. Nor does close code 1012, with which a relay stops that keeps its rooms. It may not have read the request, or not have stored the end.
 - The `ack` to `close` follows the removal of the room from the store. If a store refuses that, the relay confirms the end anyway and tries the removal again while it runs.
@@ -295,7 +295,10 @@ These settle questions raised by [ADR 0001](decisions/0001-transport.md#resolve-
 - The key is also the first secret for `resume`. A client that has been given a `sessionId` uses that first. It posts the code again only after EXPIRED or INVALID_CREDENTIAL, which mean that it is not in the room.
 - A relay that knows about keys answers with `keyed: true`. One from before M5 ignores the key. After such an answer the client must not repeat a join whose socket failed, unless the ticket was refused with INVALID_CREDENTIAL, because the host may see it already.
 - A seat is given up when its ticket runs out unused, with a key as without.
-- FULL as the answer to a join ends it at once, with or without the flag. The flag stays true, since a seat can become free and a button to try again makes sense, but nobody knows when. A socket closed with FULL is about a busy relay and is retried.
+- FULL as the answer to a join means that the room is full. It ends the join at once, with or without the flag. The flag is true, since a seat can become free and a button to try again makes sense, but nobody knows when.
+- BUSY as the answer to creating or joining means that the relay has no socket to promise. That passes within seconds, as unused tickets run out, so a join is repeated. It is a code of its own because both cases are retryable and only one is worth waiting for.
+- A relay from before M5 answers FULL in both cases, without a flag. A join then fails at once, as it did before. Clients from before M5 do not know BUSY and report that the relay cannot be reached, which is retryable too.
+- A socket closed with the reason FULL is always about a busy relay, and a join is repeated as after any failed socket.
 - The SDK's `join` repeats other retryable refusals, such as HOST_AWAY, and lost answers with the delays above, for at most 20 s in total. Then it rejects with the last reason, which keeps its retry hint. Calling `join` again on the same client after a failure asks for the same seat.
 
 ## 5. Time and fairness
