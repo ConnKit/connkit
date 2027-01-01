@@ -80,4 +80,4 @@ What survives is what the relay had acknowledged: checkpoints, public state, gro
 
 ## What it is not for
 
-Nothing limits how many rooms or seats one address may take. Do not expose the relay to the internet. The [limits](../apps/local/README.md) have not been load tested.
+Nothing limits how many rooms or seats one address may take. Do not expose the relay to the internet. The [limits](https://connkit.dev/docs/self-hosting/limits/) have not been load tested.

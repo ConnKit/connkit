@@ -85,12 +85,17 @@ for (const [slug, text] of pages) for (const [, block] of text.matchAll(/```(?:s
   if (!builtIn.has(name) && !scripts[name]) problems.push(`${slug} runs \`pnpm ${name}\`, which package.json does not have`);
 }
 
-// Relative links of the Markdown files outside of the site, which has a check of its own.
-const markdown = ["README.md", "AGENTS.md", "apps/local/README.md", "apps/docs/README.md", ...readdirSync(join(repo, "docs"), { recursive: true }).filter((file) => file.endsWith(".md")).map((file) => `docs/${file}`)];
+// Options in the README of the command, and links of the Markdown files outside of the site, which has a check of its own.
+const readmes = ["packages", "apps"].flatMap((folder) => readdirSync(join(repo, folder)).map((name) => `${folder}/${name}/README.md`));
+const markdown = ["README.md", "AGENTS.md", "examples/README.md", "prototypes/m0/README.md", ".claude/skills/README.md", ...readmes, ...readdirSync(join(repo, "docs"), { recursive: true }).filter((file) => file.endsWith(".md")).map((file) => `docs/${file}`)];
 for (const file of markdown.filter((path) => existsSync(join(repo, path)))) for (const [, link] of read(file).matchAll(/\]\(([^)\s]+)\)/g)) {
   const path = link.split("#")[0];
+  const page = /^https:\/\/connkit\.dev\/(docs\/.*?)\/?$/.exec(path)?.[1];
+  if (page && page !== "docs/" && !pages.has(page)) problems.push(`${file} links to ${path}, which does not exist`);
   if (path && !/^[a-z]+:/i.test(path) && !existsSync(join(repo, dirname(file), decodeURIComponent(path)))) problems.push(`${file} links to ${path}, which does not exist`);
 }
+
+expect("apps/local/README.md", read("apps/local/README.md"), [...flags(usage)].filter((flag) => flag !== "--help"), "the connkit command");
 
 for (const problem of problems) console.error(problem);
 console.log(`${pages.size} pages compared with the code, ${problems.length} problems`);

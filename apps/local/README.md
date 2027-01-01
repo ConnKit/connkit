@@ -1,30 +1,27 @@
 # @connkit/server
 
-`connkit serve <folder>` runs a relay and serves static apps from one process. Run `connkit --help` for options.
+The `connkit` command. It runs a relay, and serves web apps to go with it, from one process on your own computer. It needs no internet connection.
 
-See [how to run it on a local network](../../docs/local-deployment.md) for Wi-Fi, certificates and `--data`.
+```sh
+connkit serve <folder> --lan --data rooms.db
+```
 
-By default it holds rooms in memory, and restarting it ends them. With `--data <file>` it keeps them in SQLite: an acknowledged checkpoint, state or answer is on disk, and rooms continue after a restart. One process at a time can use a file. Every commit waits for the drive, and the relay does nothing else meanwhile, so a slow drive also delays the time at which buzzer presses are stamped. `--stats` reports it as `commitMs`.
+`<folder>` has the host page as `index.html` and the page for participants as `join/index.html`. Apps without web pages use the same relay. Then the folder can be empty.
 
-These limits apply, and exceeding one refuses or disconnects the client responsible instead of growing memory:
-
-| Limit | Value |
+| Option | Meaning |
 | --- | --- |
-| Rooms | 64 |
-| Players per room | 100 by default, up to 250 when the host asks |
-| TCP connections, WebSockets, WebSockets without a hello | 1024, 512, 128 |
-| Time to say hello, life of a ticket | 5 s, 30 s |
-| Silence before a socket is dropped | 30 s |
-| Seat kept for a disconnected player, room kept for its host | 90 s, 15 min |
-| Time for a new host to be ready before another may take over | 2 min |
-| Incoming frame, event data, HTTP body | 17 KiB, 16 KiB, 4 KiB |
-| Checkpoint, public state, frame from a host | 256 KiB, 32 KiB, 260 KiB |
-| Groups per player | 16 |
-| Polls and collections per room | 8 open, 1,000 in all, 16 MiB of answers, deleted 30 min after they close |
-| Undelivered data per socket, for all sockets | 512 KiB or 2 s, 64 MiB |
-| Messages from a player, from a host | 20/s with bursts of 40, 200/s with bursts of 400 |
-| Delivered by a host in one room | 8 MiB/s with bursts of 16 MiB |
+| `--port <number>` | Port to listen on, 4000 by default |
+| `--lan` | Accept connections from other devices on the network, without encryption unless there is a certificate |
+| `--address <host>` | With `--lan`, the address or name to show in links and QR codes |
+| `--data <file>` | Keep rooms in this SQLite file, so that they survive a restart. Otherwise they are in memory. |
+| `--cert <file>`, `--key <file>` | Serve HTTPS with this certificate |
+| `--stats` | Print load, queue and timing figures every 10 seconds |
 
-With `--stats` it prints one line of JSON every 10 seconds: queued bytes and their peak, sockets dropped and why, relay and event loop delay, refused messages and the slowest measured round trip. It contains totals only, no codes, members or messages.
+In the repository, before the package is on npm: `pnpm build`, then `node apps/local/dist/cli.js serve <folder>`.
 
-The limits are starting points and have not been load tested. Nothing limits how many rooms or seats one address may take, so do not expose this server to the internet.
+**Do not expose it to the internet.** Nothing limits how many rooms or seats one address may take, and its [limits](https://connkit.dev/docs/self-hosting/limits/) have not been load tested.
+
+- [Run a relay](https://connkit.dev/docs/self-hosting/relay/)
+- [Every option, and the output](https://connkit.dev/docs/self-hosting/cli/)
+- [Local network](https://connkit.dev/docs/self-hosting/local-network/) and [HTTPS](https://connkit.dev/docs/self-hosting/https/)
+- [Restarts](https://connkit.dev/docs/self-hosting/restarts/)

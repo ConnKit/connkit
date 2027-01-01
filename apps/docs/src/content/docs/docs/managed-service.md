@@ -9,7 +9,7 @@ With the managed service your apps connect over the internet and you run no rela
 The service is in private beta. An application has to be set up for you, and sign-up is not open. Until you have one, [run your own relay](/docs/self-hosting/relay/). The same code works with both.
 :::
 
-The [live examples](https://examples.connkit.dev/) use the service. Open one to try it on your own devices.
+The [live examples](/docs/examples/) use the service. Open one to try it on your own devices.
 
 ## Use it
 
