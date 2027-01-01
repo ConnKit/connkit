@@ -1,6 +1,7 @@
 {
   "name": "connkit",
   "private": true,
+  "license": "Apache-2.0",
   "type": "module",
   "engines": { "node": ">=24" },
   "packageManager": "pnpm@12.25.1",
@@ -8,7 +9,7 @@
     "build": "turbo run build",
     "typecheck": "turbo run typecheck",
     "test": "turbo run test",
-    "check": "node scripts/check-public-tree.mjs && turbo run build typecheck test",
+    "check": "node scripts/check-public-tree.mjs && node scripts/check-licences.mjs && turbo run build typecheck test",
     "test:browser": "turbo run test:browser",
     "test:packages": "pnpm build && bash tests/packages.sh",
     "buzzer": "turbo run build --filter=@connkit/example-buzzer --filter=@connkit/server --output-logs=errors-only && node apps/local/dist/cli.js serve examples/buzzer/dist",

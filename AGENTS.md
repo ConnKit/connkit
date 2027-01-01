@@ -42,7 +42,7 @@ pnpm --filter @connkit/docs dev                                 # http://localho
 | [`examples`](examples/README.md) | An example is added, removed or shows something else. Also change `docs/examples` on the site and the sample list in [`apps/examples`](apps/examples), which publishes them. |
 | [`.claude/skills`](.claude/skills/README.md) | A skill is added, replaced or removed |
 
-A new package that is published gets a README. `pnpm check` finds broken links in all of them and options missing from `apps/local`.
+A new package that is published gets a README and a `LICENSE`. `pnpm check` finds broken links in all of them and options missing from `apps/local`.
 
 ## Keep the real device checklist current
 
@@ -50,6 +50,7 @@ Update [docs/real-device-checklist.md](docs/real-device-checklist.md) in every p
 
 ## Before you open a pull request
 
+- Every package has a `license`: `AGPL-3.0-only` for the relay, `Apache-2.0` for the rest, which must not depend on the relay. `pnpm check` verifies it.
 - `pnpm check` passes, and `pnpm test:browser` if a page or the SDK changed.
 - Record decisions about the protocol in the specification, and milestones in the implementation plan.
 - No secrets, room codes or message contents in logs, tests or fixtures.

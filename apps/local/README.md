@@ -25,3 +25,5 @@ In the repository, before the package is on npm: `pnpm build`, then `node apps/l
 - [Every option, and the output](https://connkit.dev/docs/self-hosting/cli/)
 - [Local network](https://connkit.dev/docs/self-hosting/local-network/) and [HTTPS](https://connkit.dev/docs/self-hosting/https/)
 - [Restarts](https://connkit.dev/docs/self-hosting/restarts/)
+
+Copyright 2026 Matthew McCaskill. Licensed under [AGPL-3.0-only](LICENSE). Apps that you serve with it or connect to it [keep their own licence](https://connkit.dev/docs/project/licence/).

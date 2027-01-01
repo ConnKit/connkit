@@ -13,5 +13,5 @@ export const sidebar = [
   { label: "SDK reference", items: pages("reference", ["client", "host-room", "participant", "collections", "clock", "errors", "react"]) },
   { label: "Run a relay", items: [...pages("self-hosting", ["relay", "cli", "local-network", "https", "restarts", "limits"]), "docs/managed-service"] },
   { label: "Protocol", collapsed: true, items: pages("protocol", ["overview", "http", "connection", "frames", "limits", "write-a-client"]) },
-  { label: "Project", items: pages("project", ["status", "roadmap", "glossary", "faq"]) },
+  { label: "Project", items: pages("project", ["status", "roadmap", "licence", "glossary", "faq"]) },
 ];

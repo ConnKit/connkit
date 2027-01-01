@@ -1,6 +1,7 @@
 {
   "name": "connkit-m0-transport",
   "private": true,
+  "license": "Apache-2.0",
   "version": "0.0.0",
   "type": "module",
   "description": "Throwaway M0 transport comparison. Not published and not a dependency of any @connkit package.",

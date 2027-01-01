@@ -31,7 +31,7 @@ Every room resumed in nine managed service staging runs covering three kinds of 
 
 ## Planned
 
-**M6: the managed service for everyone.** Open sign-up, published prices and limits, and a way to cap what you spend. Before that, a licence for the code and rules for deleting data have to be settled.
+**M6: the managed service for everyone.** Open sign-up, published prices and limits, and a way to cap what you spend. Before that, rules for deleting data have to be settled.
 
 **M7: large audiences.** The goal is a vote with 5,000 people in one room. This needs:
 
@@ -50,7 +50,6 @@ Every room resumed in nine managed service staging runs covering three kinds of 
 **Smaller things**, not tied to a milestone:
 
 - Packages on npm: `@connkit/sdk`, `@connkit/react`, `@connkit/protocol` and `@connkit/server`, which has the `connkit` command.
-- An open-source licence.
 - Tests on Android and more iPhones, in real venues. So far, one iPhone has gone through [a few recovery checks](/docs/project/status/).
 - Load tests with many rooms and participants at once.
 

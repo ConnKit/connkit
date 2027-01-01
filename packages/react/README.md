@@ -23,3 +23,5 @@ function Lobby({ room }: { room: HostRoom<Show> }) {
 
 - [Use ConnKit with React](https://connkit.dev/docs/guides/react/)
 - [Reference](https://connkit.dev/docs/reference/react/)
+
+Copyright 2026 Matthew McCaskill. Licensed under [Apache-2.0](LICENSE).
