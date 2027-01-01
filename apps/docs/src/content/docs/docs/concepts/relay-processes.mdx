@@ -17,11 +17,9 @@ You do not need this page to build an app. Read it if you want to know what happ
 | A running relay takes over single rooms from a store that it shares with others | Built into the internal package `@connkit/core`. The `connkit` command does not use it. |
 | Deciding which process takes which room, and sending clients there | Planned |
 
-So one relay is one process today. You cannot put two `connkit` processes behind a load balancer and have them share rooms. A participant who lands on the wrong one gets `NOT_FOUND`.
+Each `connkit serve` instance owns its rooms. With two instances behind a load balancer, a participant sent to the wrong one gets `NOT_FOUND`.
 
-:::note[Planned]
-Running several processes together is on the [roadmap](/docs/project/roadmap/). The rest of this page explains the rules that it builds on. They hold for a restart of a single relay as well.
-:::
+Room takeover between processes has been tested in the managed service's staging environment. See the [roadmap](/docs/project/roadmap/) for what is still open. The rules below also hold for a restart of a single relay.
 
 ## One owner for each room
 

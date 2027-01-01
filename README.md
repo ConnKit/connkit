@@ -67,7 +67,7 @@ The SDK is for browsers and also runs in Node. Other programs can speak the [pro
 
 | Command | Purpose |
 | --- | --- |
-| `pnpm check` | Build, type check and test everything. Also checks the protocol fixtures from Python 3. |
+| `pnpm check` | Check for private infrastructure references, then build, type check and test everything, including the protocol fixtures from Python 3. |
 | `pnpm test:browser` | Play the examples in Chromium, with lost connections. First run `pnpm --filter @connkit/e2e exec playwright install chromium-headless-shell`. |
 | `pnpm --filter @connkit/docs dev` | Serve the documentation at `http://localhost:4321/docs/` |
 | `pnpm test:packages` | Install the packed packages in an empty folder and use them |

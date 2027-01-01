@@ -101,7 +101,7 @@ The service is deployed. Use the [examples](https://connkit.dev/docs/examples/),
 
 ## More than one node (M5)
 
-Not possible yet: the managed service still runs one process. These need two.
+Use a managed service test environment that supports room takeover. The [M5 staging results](results/m5.md) record recovery without physical phones. The checks below still need iOS and Android.
 
 | iOS | Android | ID | Do | Expect |
 | --- | --- | --- | --- | --- |
