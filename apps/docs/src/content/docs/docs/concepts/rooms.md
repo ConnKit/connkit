@@ -95,7 +95,7 @@ A seat belongs to one participant from the moment the relay issues a ticket unti
 
 If no seat is free, `app.join()` rejects at once with `FULL`. It does not wait, since nobody knows when a seat will be free. `error.retryable` is true, so a button to try again makes sense.
 
-`FULL` from `app.host()` is about the relay, which keeps at most 64 rooms. See [Relay limits](/docs/self-hosting/limits/).
+`FULL` from `app.host()` is about the relay, which keeps at most 64 rooms by default. See [Relay limits](/docs/self-hosting/limits/).
 
 ## How a room ends
 

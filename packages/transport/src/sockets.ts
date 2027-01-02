@@ -11,6 +11,11 @@ export const SOCKET_LIMITS = {
   queues: { socketBytes: 512 * 1024, ageMs: 2_000, totalBytes: 64 * 2 ** 20 },
 } as const;
 
+/** What a ping or pong of a client counts as having arrived on top of its size, since handling one is not free. */
+const CONTROL_BYTES = 512;
+/** Longest time without reading before asking the relay again. */
+const PAUSE_MS = 60_000;
+
 /** How long a closing socket may take to say goodbye. A phone that lost its network never does. */
 const CLOSE_MS = 3_000;
 
@@ -89,14 +94,36 @@ export class Sockets {
         const outbox = new Outbox(client, this.#budget, clock);
         const peer = relay.connect(outbox, sockets === this.#hosts ? { host: true } : undefined);
         client.on("error", () => {}); // A close event always follows and does the cleanup.
-        if (!peer) return client.close(1013, "FULL");
+        if (!peer) {
+          let ignored = 0;
+          socket.on("data", (chunk: Buffer) => void ((ignored += chunk.length) > LIMITS.frameBytes && client.terminate()));
+          return client.close(1013, "FULL");
+        }
         this.#outboxes.add(outbox);
+        // Counts everything that arrives, not only whole frames. While nothing is read, the network makes the sender wait.
+        let cancelPause: (() => void) | undefined;
+        const arrived = (bytes: number) => {
+          const wait = peer.received(bytes);
+          cancelPause?.();
+          cancelPause = undefined;
+          if (wait <= 0) return client.isPaused ? client.resume() : undefined;
+          client.pause();
+          cancelPause = clock.after(Math.min(Math.ceil(wait), PAUSE_MS), () => arrived(0));
+        };
+        socket.on("data", (chunk: Buffer) => arrived(chunk.length)); // After ws, which has passed on what was in it.
         client.on("message", (data, binary) => {
           if (!mayServe || mayServe()) peer.receive(binary ? null : data.toString());
         });
-        client.on("ping", (data) => outbox.pong(data));
-        client.on("pong", (id) => peer.pong(id.toString()));
+        client.on("ping", (data) => {
+          peer.received(CONTROL_BYTES);
+          outbox.pong(data);
+        });
+        client.on("pong", (id) => {
+          peer.received(CONTROL_BYTES);
+          peer.pong(id.toString());
+        });
         client.on("close", () => {
+          cancelPause?.();
           this.#outboxes.delete(outbox);
           peer.closed();
         });

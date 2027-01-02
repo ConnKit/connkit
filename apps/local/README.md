@@ -17,6 +17,7 @@ connkit serve <folder> --lan --data rooms.db
 | `--address <host>` | With `--lan`, the address or name to show in links and QR codes |
 | `--data <file>` | Keep rooms in this SQLite file, so that they survive a restart. Otherwise they are in memory. |
 | `--cert <file>`, `--key <file>` | Serve HTTPS with this certificate |
+| `--limit <name>=<value>` | Change one of the [limits](https://connkit.dev/docs/self-hosting/limits/), such as `--limit rooms=100`. Repeat it for more. `--help` lists them. |
 | `--stats` | Print load, queue and timing figures every 10 seconds |
 
 In the repository, before the package is on npm: `pnpm build`, then `node apps/local/dist/cli.js serve <folder>`.

@@ -41,7 +41,7 @@ Nothing is queued: a message that cannot be sent now is dropped, not delivered l
 
 Throws a `ConnKitError` if the message can never be sent: `INVALID_DATA` for an empty event name or data that cannot be written as JSON, `TOO_LARGE` for a name over 64 bytes or data over 16 KiB.
 
-A participant may send 20 messages per second, with bursts of 40. Pings of the SDK and answers to questions count too. Beyond that the relay drops messages, and `onError` gets `RATE_LIMITED`. So never send with every measurement of a fast sensor, or directly from a browser's `input` or `pointermove` events. Send the latest value at intervals:
+A participant may send 20 messages per second, with bursts of 40, and 64 KiB per second, with bursts of 512 KiB. Pings of the SDK and answers to questions count too. Beyond that the relay drops messages, and `onError` gets `RATE_LIMITED`. So never send with every measurement of a fast sensor, or directly from a browser's `input` or `pointermove` events. Send the latest value at intervals:
 
 ```ts title="throttle.ts"
 import type { SendResult } from "@connkit/sdk";

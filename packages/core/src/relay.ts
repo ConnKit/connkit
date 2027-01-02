@@ -1,5 +1,5 @@
 import {
-  byteLength, errorFrame, normalizeCode, normalizeCredential, parseClientFrame,
+  byteLength, errorFrame, LIMITS, normalizeCode, normalizeCredential, parseClientFrame,
   type Checked, type ClientFrame, type ErrorCode, type RoomStatus, type ServerFrame, type Welcome,
 } from "@connkit/protocol";
 import { Bucket, type Rate } from "./bucket.ts";
@@ -30,8 +30,15 @@ export type Limits = {
   restoreMs: number;
   /** Lifetime of an unused transfer code. */
   transferMs: number;
+  /** Frames that one member may send. */
   participantRate: Rate;
   hostRate: Rate;
+  /**
+   * Bytes of the frames that one member may send. A burst below the largest frame would refuse that frame forever. What
+   * arrives beyond this is refused, and beyond `ARRIVALS` times the rate it is not even read.
+   */
+  participantByteRate: Rate;
+  hostByteRate: Rate;
   /** Bytes a host may cause to be delivered in one room. */
   egressRate: Rate;
   collections: CollectionLimits;
@@ -53,11 +60,20 @@ export const DEFAULT_LIMITS: Limits = {
   transferMs: 5 * 60_000,
   participantRate: { perSecond: 20, burst: 40 },
   hostRate: { perSecond: 200, burst: 400 },
+  participantByteRate: { perSecond: 64 * 1024, burst: 512 * 1024 },
+  hostByteRate: { perSecond: 2 ** 20, burst: 4 * 2 ** 20 },
   egressRate: { perSecond: 8 * 2 ** 20, burst: 16 * 2 ** 20 },
   collections: COLLECTION_LIMITS,
   holdMs: 5_000,
 };
 
+/**
+ * How many times the byte rate of a member is still read, so that an app that sends too much hears that it was refused
+ * and its goodbye is not stuck behind the rest. Beyond that the transport stops reading, and the sender has to wait.
+ */
+const ARRIVALS = 4;
+/** What a refused frame counts as having arrived on top of its size. Reading and answering a tiny one is not free. */
+const REFUSAL_BYTES = 512;
 /** Extra probes right after a bind, so that a baseline exists before the first round. */
 const EARLY_PROBES = 4;
 const EARLY_PROBE_MS = 200;
@@ -110,8 +126,8 @@ type Bound = { connection: Outlet; probe: Probe; heard: number; cancelBeat: () =
 /** What the relay keeps beside the room state for each member. */
 type Seat = {
   socket?: Bound | undefined;
-  /** Kept across sockets, so reconnecting does not refill it. */
-  rate: Bucket;
+  /** Kept across sockets, so reconnecting does not refill them. */
+  rate: Bucket; bytes: Bucket; arrivals: Bucket;
   /** Digests, oldest first. At most two: the one last proven to have arrived, and the one sent with the latest welcome. */
   secrets: readonly string[];
   /** For the welcome that is about to be sent. */
@@ -157,8 +173,11 @@ export type Metrics = {
   silent: number;
   /** Frames refused, by reason. */
   rateLimited: number;
+  byteLimited: number;
   egressLimited: number;
   hostAway: number;
+  /** Times that a transport was told to stop reading from a socket for a while. */
+  paused: number;
   /** Rooms taken over by another host device. */
   adoptions: number;
   /** Commits to the store, during which the relay does nothing else, and those that failed. */
@@ -172,6 +191,12 @@ export type Metrics = {
 export interface RelaySocket {
   /** Null for a binary frame, which v1 does not use. */
   receive(text: string | null): void;
+  /**
+   * Counts bytes that came in, of any kind, after the frames in them were passed to `receive`. Returns for how many
+   * milliseconds to read nothing more from this socket. Then ask again with 0. Without this, a client that ignores
+   * refusals can go on sending as fast as its network allows.
+   */
+  received(bytes: number): number;
   pong(id: string): void;
   closed(): void;
 }
@@ -198,7 +223,7 @@ export class Relay {
   readonly #strangers = new Set<(code: ErrorCode) => void>();
   readonly #delay = new Histogram();
   readonly #commits = new Histogram();
-  readonly #counts = { resumes: 0, replaced: 0, silent: 0, rateLimited: 0, egressLimited: 0, hostAway: 0, adoptions: 0, notSaved: 0 };
+  readonly #counts = { resumes: 0, replaced: 0, silent: 0, rateLimited: 0, byteLimited: 0, egressLimited: 0, hostAway: 0, paused: 0, adoptions: 0, notSaved: 0 };
   /** By session: tries to remove a room from the store that could not be removed before. */
   readonly #removals = new Map<string, () => void>();
   #stopped = false;
@@ -438,6 +463,12 @@ export class Relay {
     if (this.#stopped || this.#strangers.size >= this.#limits.strangers) return undefined;
     const connection = new Outlet(transport, this.#clock, this.#limits.holdMs);
     let bound: { session: Session; member: string } | undefined;
+    // Enough for a hello, or for a goodbye once another socket has the seat. In between the member's own counts.
+    const few = () => new Bucket(this.#clock, { perSecond: LIMITS.frameBytes, burst: LIMITS.frameBytes });
+    let arrivals = few();
+    let over = false;
+    let early = 0;
+    let paused = false;
     const settle = () => {
       this.#strangers.delete(refuse);
       cancel();
@@ -470,9 +501,22 @@ export class Relay {
       if (!this.#admit(grant)) return release(grant, "NOT_SAVED");
       settle();
       bound = grant;
+      arrivals = grant.session.seats.get(grant.member)!.arrivals;
+      arrivals.spend(early);
       this.#bind(grant, connection);
     };
     return {
+      received: (bytes) => {
+        if (!bound) early += bytes;
+        else if (!over && !this.#current(bound, connection)) {
+          over = true;
+          arrivals = few();
+        }
+        const wait = arrivals.spend(bytes);
+        if (wait > 0 && !paused) this.#counts.paused++;
+        paused = wait > 0;
+        return wait;
+      },
       receive: (text) => {
         try {
           receive(text);
@@ -513,8 +557,10 @@ export class Relay {
   #seat(session: Session, member: string): Seat {
     let seat = session.seats.get(member);
     if (!seat) {
-      const rate = member === HOST ? this.#limits.hostRate : this.#limits.participantRate;
-      session.seats.set(member, (seat = { rate: new Bucket(this.#clock, rate), secrets: [] }));
+      const { hostRate, hostByteRate, participantRate, participantByteRate } = this.#limits;
+      const [rate, bytes] = member === HOST ? [hostRate, hostByteRate] : [participantRate, participantByteRate];
+      const arrivals = { ...bytes, perSecond: ARRIVALS * bytes.perSecond };
+      session.seats.set(member, (seat = { rate: new Bucket(this.#clock, rate), bytes: new Bucket(this.#clock, bytes), arrivals: new Bucket(this.#clock, arrivals), secrets: [] }));
     }
     return seat;
   }
@@ -768,8 +814,12 @@ export class Relay {
     const requestId = checked.ok ? requestIdOf(checked.value) : checked.requestId;
     // A goodbye always counts. Its sender is gone before it could hear that it was refused.
     const goodbye = checked.ok && checked.value.op === (member === HOST ? "close" : "leave");
-    if (!goodbye && !seat.rate.take(1)) {
-      this.#counts.rateLimited++;
+    const limited = goodbye ? undefined : !seat.rate.take(1) ? "rateLimited"
+      // A ping keeps a connection alive, and nothing is done with its size.
+      : !(checked.ok && checked.value.op === "ping") && !seat.bytes.take(byteLength(text ?? "")) ? "byteLimited" : undefined;
+    if (limited) {
+      this.#counts[limited]++;
+      seat.arrivals.spend(REFUSAL_BYTES);
       return reply(errorFrame("RATE_LIMITED", requestId));
     }
     if (!checked.ok) return reply(errorFrame(checked.code, requestId));

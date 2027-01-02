@@ -21,12 +21,13 @@ In the repository, `pnpm buzzer`, `pnpm cards`, `pnpm voting` and `pnpm suggesti
 | `--data <file>` | Memory | Keep rooms in this SQLite file, so that they [survive a restart](/docs/self-hosting/restarts/). Created if it does not exist. Its folder has to exist. |
 | `--cert <file>` | None | Serve [HTTPS](/docs/self-hosting/https/) with this certificate chain in PEM form. Needs `--key`. |
 | `--key <file>` | None | Private key of the certificate in PEM form. Needs `--cert`. |
+| `--limit <name>=<value>` | [The defaults](/docs/self-hosting/limits/#change-a-limit) | Change a limit, such as `--limit rooms=100`. Repeat it for more. `--help` lists the names. |
 | `--stats` | Off | Print a line of [figures](#statistics) every 10 seconds |
 | `-h`, `--help` | | Print the usage and exit |
 
 Without `--address`, the command looks for the computer's IPv4 addresses. Private ones, such as `192.168.…`, come first. Those of containers and VPNs come last.
 
-The [limits](/docs/self-hosting/limits/) cannot be changed by an option.
+[Limits](/docs/self-hosting/limits/#change-a-limit) has every name for `--limit`, and what higher values can cause.
 
 ## Output
 
@@ -68,6 +69,9 @@ Room codes, names and messages are never printed. Failures to store something ar
 | `Not an IPv4 address or host name: …` | Give `--address` without `http://` and without a port |
 | `--address only applies with --lan` | Add `--lan` |
 | `--cert and --key belong together` | Give both |
+| `There is no limit called …` | Use a name that `--help` lists. Rates have two, such as `hostRate.perSecond` and `hostRate.burst`. |
+| `--limit …: expected a whole number … from … to …` | Give a value in this range |
+| `The limit … may not be above …` | Change both limits |
 | `Cannot read …` | Check the path and the permissions of the certificate or key |
 | `Cannot keep rooms in …: … is in use by another relay` | Stop the other relay, or use another file |
 
@@ -79,8 +83,8 @@ Counters start at 0 with the process. Durations are in milliseconds. A distribut
 
 | Field | Meaning | Watch for |
 | --- | --- | --- |
-| `rooms` | Rooms now | 64 is the most |
-| `sockets` | Open WebSockets now | 512 is the most |
+| `rooms` | Rooms now | 64 is the most, unless you changed it |
+| `sockets` | Open WebSockets now | 512 is the most, unless you changed it |
 | `relayDelayMs` | Distribution of the time from reading a message to queueing everything it caused | `p99` above a few milliseconds |
 | `commitMs` | Distribution of the time to store a change. The relay does nothing else meanwhile. | High values with `--data`: the drive is slow, which also delays the time stamps of inputs |
 | `notSaved` | Changes that could not be stored | Anything but 0. The reason is on standard error. |
@@ -90,6 +94,8 @@ Counters start at 0 with the process. Durations are in milliseconds. A distribut
 | `silent` | Connections dropped after 30 s without a sign of life | |
 | `adoptions` | Rooms taken over by another device | |
 | `rateLimited` | Messages refused because their sender sent too many | Growth: an app sends too often |
+| `byteLimited` | Messages refused because their sender sent too many bytes | Growth: an app saves or sends too much |
+| `paused` | Times that the relay stopped reading from a connection, because [far too much](/docs/self-hosting/limits/#too-much-data) arrived | Growth: an app sends far too much, or ignores refusals |
 | `egressLimited` | Messages and states of hosts refused because they came to too many bytes | |
 | `hostAway` | Inputs refused because no host was ready | |
 | `queue.bytes` | Bytes waiting to be sent, for all sockets | Steady growth |

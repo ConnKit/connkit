@@ -47,9 +47,13 @@ Each is a bucket: it holds the burst and refills at the rate.
 | --- | --- | --- | --- |
 | A participant | 20 frames per second | 40 | `RATE_LIMITED`, and the frame is ignored |
 | A host | 200 frames per second | 400 | The same |
+| A participant | 64 KiB per second, whole frames | 512 KiB | `RATE_LIMITED`, and the frame is ignored |
+| A host | 1 MiB per second, whole frames | 4 MiB | The same |
 | A room | 8 MiB per second from the host to participants | 16 MiB | `RATE_LIMITED`. Nobody gets the message, and the state is not stored. |
 
-- Every frame counts, also `ping` and those that are refused. Only the participant's `leave` and the host's `close` are exempt.
+- Every frame counts, also `ping` and those that are refused. Only the participant's `leave` and the host's `close` are exempt. For bytes, `ping` is too.
+- A refused frame does not use up the allowance for bytes.
+- If bytes arrive at more than four times the rate, the relay stops reading from the connection for a while. Your writes then wait, and so does everything behind them, also a `ping` or `leave`. Watch how much your socket has buffered, and send less. Everything on the connection counts here, also WebSocket pings, which count 512 bytes more than they have. So does each refused frame.
 - Reconnecting does not refill a bucket.
 - The bytes of a room count once per recipient. A message of 1 KiB to 100 participants uses 100 KiB. Messages and public state count, other frames do not.
 

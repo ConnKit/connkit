@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { renderUnicodeCompact } from "uqr";
 import { lanAddresses } from "./lan.ts";
+import { limitHelp, parseLimits } from "./limits.ts";
 import { startServer } from "./server.ts";
 
 const USAGE = `Usage: connkit serve <folder> [options]
@@ -19,13 +20,28 @@ Options
   --data <file>        Keep rooms in this SQLite file, so that they survive a restart
   --cert <file>        Serve HTTPS with this certificate (PEM). Needs --key.
   --key <file>         Private key of the certificate (PEM)
+  --limit <name>=<value>  Change a limit from the list below. Repeat it for more.
   --stats              Print load, queue and timing figures every 10 seconds
   -h, --help           Show this help
+
+Limits, with their defaults
+  Names ending in Ms are in milliseconds. Sizes may end in KiB or MiB. Example:
+  --limit rooms=100 --limit hostByteRate.perSecond=2MiB
+  The sizes of one message, state and checkpoint belong to the protocol and are fixed.
+
 `;
 
 class UsageError extends Error {}
 
 const HOST = /^(?=.{1,253}$)[a-z\d](?:[a-z\d-]*[a-z\d])?(?:\.[a-z\d](?:[a-z\d-]*[a-z\d])?)*$/i;
+
+function limitsOf(settings: string[]) {
+  try {
+    return parseLimits(settings);
+  } catch (error) {
+    throw new UsageError((error as Error).message);
+  }
+}
 
 function options() {
   try {
@@ -33,7 +49,7 @@ function options() {
       allowPositionals: true,
       options: {
         port: { type: "string", default: "4000" }, lan: { type: "boolean", default: false },
-        address: { type: "string" }, data: { type: "string" }, cert: { type: "string" }, key: { type: "string" }, stats: { type: "boolean", default: false }, help: { type: "boolean", short: "h", default: false },
+        address: { type: "string" }, data: { type: "string" }, cert: { type: "string" }, key: { type: "string" }, limit: { type: "string", multiple: true, default: [] }, stats: { type: "boolean", default: false }, help: { type: "boolean", short: "h", default: false },
       },
     });
     if (values.help) return undefined;
@@ -44,7 +60,7 @@ function options() {
     if (values.address !== undefined && !values.lan) throw new UsageError("--address only applies with --lan");
     if (values.address !== undefined && !HOST.test(values.address)) throw new UsageError(`Not an IPv4 address or host name: ${values.address}`);
     if ((values.cert === undefined) !== (values.key === undefined)) throw new UsageError("--cert and --key belong together");
-    return { directory, port, lan: values.lan, address: values.address, stats: values.stats, data: values.data, cert: values.cert, key: values.key };
+    return { limits: limitsOf(values.limit), directory, port, lan: values.lan, address: values.address, stats: values.stats, data: values.data, cert: values.cert, key: values.key };
   } catch (error) {
     if (error instanceof UsageError || (error as { code?: string }).code?.startsWith("ERR_PARSE_ARGS")) {
       throw new UsageError((error as Error).message);
@@ -66,7 +82,7 @@ async function openStore(path: string) {
 
 async function main(): Promise<void> {
   const chosen = options();
-  if (!chosen) return void process.stdout.write(USAGE);
+  if (!chosen) return void process.stdout.write(USAGE + limitHelp());
   const { directory, port, lan } = chosen;
   if (!(await exists(directory, "isDirectory"))) throw new UsageError(`Not a folder: ${directory}. Has it been built?`);
 
@@ -79,7 +95,7 @@ async function main(): Promise<void> {
   // Loaded only when wanted. SQLite is still marked experimental in some versions of Node, which then print a warning.
   const store = chosen.data === undefined ? undefined : await openStore(chosen.data);
   const server = await startServer({
-    directory, port, host: lan ? "0.0.0.0" : "127.0.0.1",
+    ...chosen.limits, directory, port, host: lan ? "0.0.0.0" : "127.0.0.1",
     ...(lan ? { joinOrigin: (bound: number) => `${scheme}://${addresses[0]}:${bound}` } : {}),
     ...(store ? { store } : {}), ...(cert && key ? { tls: { cert, key } } : {}),
   });

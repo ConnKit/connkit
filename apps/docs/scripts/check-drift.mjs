@@ -1,5 +1,6 @@
 // Fails if the documentation leaves out something public, or names something that does not exist. It compares names and
 // numbers only. Whether an explanation is right is for the author to check.
+import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { ERRORS, LIMITS } from "@connkit/protocol";
@@ -77,6 +78,13 @@ const usage = /const USAGE = `([\s\S]*?)`/.exec(read("apps/local/src/cli.ts"))[1
 const cli = codeOf(pages.get("docs/self-hosting/cli") ?? "");
 expect("self-hosting/cli", cli, flags(usage), "the connkit command");
 for (const flag of flags(cli)) if (!flags(usage).has(flag)) problems.push(`self-hosting/cli mentions ${flag}, which connkit does not have`);
+// Its limits, each with its default.
+const help = execFileSync(process.execPath, [join(repo, "apps/local/dist/cli.js"), "--help"], { encoding: "utf8" });
+const settings = [...help.slice(help.indexOf("\nLimits")).matchAll(/^  ([a-z][\w.]+) +(\d+(?:KiB|MiB)?) /gm)];
+if (settings.length === 0) problems.push("connkit --help lists no limits");
+const ownLimits = pages.get("docs/self-hosting/limits") ?? "";
+for (const [, name, value] of settings) if (!ownLimits.includes(`| \`${name}\` | ${value} |`)) problems.push(`self-hosting/limits: expected a row "| \`${name}\` | ${value} |"`);
+for (const [, name] of ownLimits.matchAll(/^\| `([a-z][\w.]+)` \|/gm)) if (!settings.some(([, known]) => known === name)) problems.push(`self-hosting/limits has ${name}, which connkit does not`);
 
 // Scripts that a page tells the reader to run in the repository.
 const scripts = JSON.parse(read("package.json")).scripts;

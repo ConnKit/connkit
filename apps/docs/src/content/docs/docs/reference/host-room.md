@@ -38,7 +38,7 @@ Every method that returns a promise asks the relay. All of them can reject with 
 | --- | --- |
 | `DISCONNECTED` | There is no connection, or it was lost before the answer. See below. |
 | `UNREACHABLE` | The relay did not answer within 10 s |
-| `RATE_LIMITED` | More than 200 messages per second, with bursts of 400 |
+| `RATE_LIMITED` | More than 200 messages per second, with bursts of 400, or more than 1 MiB per second, with bursts of 4 MiB |
 | `NOT_SAVED` | The relay could not store the change. Nothing has changed. |
 | The code of `onClose` | The room is over for this device |
 
@@ -262,7 +262,7 @@ checkpoint(data: Checkpoint): Promise<{ revision: number }>
 
 Saves what this app, or another device, needs to continue the room, in place of the last checkpoint. Only a host can read it. Up to 256 KiB of JSON. It is stored with the `schema` of your [`checkpoint` option](/docs/reference/client/#checkpointoptions).
 
-Await it before you announce anything that must not be lost. It rejects like `setState`, except that `RATE_LIMITED` is only about the number of messages.
+Await it before you announce anything that must not be lost. It rejects like `setState`, except that `RATE_LIMITED` is only about what you send, not about recipients. 15 full checkpoints in a row are fine, and then one every quarter of a second.
 
 ```ts title="room.ts"
 declare const voters: string[];

@@ -252,3 +252,37 @@ test("a relay that breaks the contract is refused", async () => {
   sockets.close();
   http.close();
 });
+
+test("an app at the limit for data notices nothing, and one beyond it is told and can still leave", async () => {
+  const errors: string[] = [];
+  const room = await app().host();
+  const { participant } = await enter(room);
+  for (const side of [room, participant]) side.onError((error) => void errors.push(error.code));
+  for (const side of [room, participant]) side.onConnection((state) => void errors.push(state));
+  const full = "x".repeat(16 * 1024 - 2);
+
+  let names = 0;
+  room.on("name", () => void names++);
+  for (let i = 0; i < 30; i++) {
+    assert.equal(participant.send("name", full), "SENT");
+    await sleep(1); // Or the SDK says BACKPRESSURE.
+  }
+  for (let i = 0; i < 15; i++) await room.checkpoint("x".repeat(256 * 1024 - 2));
+  while (names < 30) await sleep(5);
+  assert.equal(errors.join(), "");
+
+  const outcomes = await Promise.allSettled(Array.from({ length: 12 }, () => room.checkpoint("x".repeat(256 * 1024 - 2))));
+  const refused = outcomes.flatMap((outcome) => (outcome.status === "rejected" ? [outcome.reason] : []));
+  assert.ok(refused.length > 0 && refused.every((error) => error.code === "RATE_LIMITED" && error.retryable), JSON.stringify(refused));
+  for (let i = 0; i < 30; i++) {
+    participant.send("name", full);
+    await sleep(1);
+  }
+  while (!errors.includes("RATE_LIMITED")) await sleep(5);
+
+  const left = next((listener) => room.onLeave(listener));
+  participant.leave();
+  await left;
+  assert.deepEqual(new Set(errors), new Set(["RATE_LIMITED"]));
+  room.close();
+});

@@ -4,7 +4,7 @@
     "build": { "dependsOn": ["^build"], "outputs": ["dist/**"] },
     "typecheck": { "dependsOn": ["^build"] },
     "test": { "dependsOn": ["build"] },
-    "@connkit/docs#test": { "dependsOn": ["^build"], "cache": false },
+    "@connkit/docs#test": { "dependsOn": ["^build", "@connkit/server#build"], "cache": false },
     "test:browser": { "dependsOn": ["build"], "cache": false }
   }
 }

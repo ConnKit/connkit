@@ -414,6 +414,111 @@ test("rejected input also counts toward the rate", () => {
   assert.deepEqual(r.players[0]!.take().map((frame) => frame.code), [...Array(40).fill("MALFORMED"), ...Array(10).fill("RATE_LIMITED")]);
 });
 
+/** A frame of exactly this many bytes. */
+const sized = (bytes: number, frame: object) => {
+  const text = JSON.stringify({ v: 1, ...frame, padding: "" });
+  return text.replace('"padding":""', () => `"padding":"${"x".repeat(bytes - text.length)}"`);
+};
+
+test("bytes beyond a sender's allowance are refused with an answer and neither stored nor delivered", () => {
+  for (const sender of ["host", "participant"] as const) {
+    const { clock, relay, room } = setup({ limits: { [`${sender}ByteRate`]: { perSecond: 1_000, burst: 10_000 } } });
+    const r = room(2);
+    const [from, to] = sender === "host" ? [r.host, r.players[0]!] : [r.players[0]!, r.host];
+    const send = (bytes: number, requestId: string) => from.socket.receive(sized(bytes, { op: "send", to: sender === "host" ? "all" : undefined, event: "x", data: 1, requestId }));
+    send(6_000, "a");
+    send(6_000, "b");
+    send(4_000, "c"); // What was refused has cost nothing.
+    assert.equal(to.take().length, 2);
+    assert.deepEqual(from.take().map(({ code, requestId, retryable }) => [code, requestId, retryable]), [["RATE_LIMITED", "b", true]]);
+    assert.deepEqual([relay.metrics.byteLimited, relay.metrics.rateLimited], [1, 0]);
+    clock.advance(1_000);
+    send(1_001, "d");
+    send(1_000, "e");
+    assert.deepEqual([to.take().length, from.take().map(({ requestId }) => requestId)], [1, ["d"]]);
+    if (sender === "participant") {
+      r.players[1]!.say({ op: "send", event: "x", data: 1 }); // Everyone has an allowance of their own.
+      assert.equal(r.host.take().length, 1);
+    }
+  }
+});
+
+test("a checkpoint beyond the allowance is not stored", () => {
+  const { room, world } = setup({ limits: { hostByteRate: { perSecond: 0, burst: 2_000 } } });
+  const r = room();
+  const save = (revision: number, requestId: string) => r.host.say({ op: "checkpoint", requestId, revision, schema: 1, data: "x".repeat(1_500) });
+  save(0, "a");
+  save(1, "b");
+  assert.deepEqual(r.host.take().map(({ op, code, requestId }) => [op, code, requestId]), [["ack", undefined, "a"], ["error", "RATE_LIMITED", "b"]]);
+  assert.equal(world.store.snapshot(r.sessionId, "checkpoint")!.revision, 1);
+});
+
+test("with the defaults, fifteen full checkpoints in a row and steady full states go through", () => {
+  const { clock, room } = setup();
+  const r = room(1);
+  const save = (op: string, revision: number, data: string) => r.host.say({ op, requestId: "r", revision, schema: 1, data });
+  for (let i = 0; i < 15; i++) save("checkpoint", i, "x".repeat(256 * 1024 - 2));
+  clock.advance(4_000);
+  for (let i = 0; i < 300; i++) {
+    save("state", i, "x".repeat(32 * 1024 - 2));
+    clock.advance(1_000 / 30);
+  }
+  assert.deepEqual(r.host.take().filter(({ op }) => op !== "ack"), []);
+});
+
+test("pings and goodbyes pass without any bytes left, and reconnecting brings none back", () => {
+  const { relay, room, resume } = setup({ limits: { hostByteRate: { perSecond: 0, burst: 500 }, participantByteRate: { perSecond: 0, burst: 500 } } });
+  const r = room(1);
+  for (const peer of [r.players[0]!, r.host]) {
+    peer.socket.receive(sized(500, { op: "ready", requestId: "r" }));
+    peer.take();
+    const back = resume(r.sessionId, peer);
+    assert.ok(typeof back === "object");
+    back.take();
+    back.say({ op: "ping", t1: 1 });
+    back.say({ op: "timing", requestId: "t" });
+    assert.deepEqual(back.take().map(({ op, code }) => code ?? op), ["pong", "RATE_LIMITED"]);
+    back.say({ op: peer === r.host ? "close" : "leave", requestId: "x" });
+    assert.ok(back.closed);
+  }
+  assert.equal(relay.stats.rooms, 0);
+});
+
+test("a transport is told to stop reading beyond four times the rate, across sockets", () => {
+  const { clock, relay, room, resume, dial } = setup({ limits: { participantByteRate: { perSecond: 1_000, burst: 10_000 } } });
+  const r = room(1);
+  const [player] = r.players as [typeof r.host];
+  assert.equal(player.socket.received(10_000), 0);
+  assert.equal(player.socket.received(2_000), 500);
+  assert.equal(player.socket.received(2_000), 1_000);
+  assert.equal(relay.metrics.paused, 1);
+  clock.advance(400);
+  assert.equal(player.socket.received(0), 600);
+  const back = resume(r.sessionId, player);
+  assert.ok(typeof back === "object");
+  assert.equal(back.socket.received(400), 700);
+  // What the old socket still brings is not at the expense of the new one, and it gets little.
+  assert.equal(player.socket.received(17 * 1024), 0);
+  assert.equal(player.socket.received(17 * 1024), 1_000);
+  clock.advance(700);
+  assert.equal(back.socket.received(0), 0);
+
+  const stranger = dial();
+  assert.equal(stranger.socket.received(17 * 1024), 0);
+  assert.equal(stranger.socket.received(17 * 1024), 1_000);
+});
+
+test("what came before the hello counts, and so does each refusal", () => {
+  const { relay, room, dial } = setup({ limits: { participantRate: { perSecond: 0, burst: 1 }, participantByteRate: { perSecond: 1_000, burst: 1_000 } } });
+  const r = room();
+  const peer = dial();
+  peer.socket.received(600);
+  peer.say({ op: "hello", ticket: ok(relay.join("quiz", r.code)).ticket });
+  assert.equal(peer.socket.received(400), 0);
+  for (let i = 0; i < 2; i++) peer.say({ op: "ping", t1: i });
+  assert.equal(peer.socket.received(0), 128); // 512 bytes for the second.
+});
+
 test("fan-out is budgeted by delivered bytes", () => {
   const { room } = setup({ limits: { egressRate: { perSecond: 1, burst: 10_000 } } });
   const r = room(3);

@@ -121,7 +121,7 @@ Store facts, not clock readings. Relay time can start again when the relay resta
 | Error | Was it stored? | What to do |
 | --- | --- | --- |
 | `NOT_SAVED` | No. The relay has what it had before. | Try again. The disk may be full. |
-| `RATE_LIMITED` | No | Write less often |
+| `RATE_LIMITED` | No | Write less often, or less. A host may send 1 MiB per second, with bursts of 4 MiB. |
 | `TOO_LARGE`, `INVALID_DATA` | No. It was not sent. | Save less, or only what JSON can hold |
 | `DISCONNECTED`, `UNREACHABLE` | Perhaps | Tell nobody. Save the current state again once connected. |
 | `CONFLICT` | No. Something else is stored than this host thought. | Save the current state again |
