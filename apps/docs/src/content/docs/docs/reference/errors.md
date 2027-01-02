@@ -78,7 +78,7 @@ Codes you can get in `onClose`: `CLOSED`, `EXPIRED`, `KICKED`, `REPLACED`, `STAL
 | `KICKED` | No | The host removed this participant | Show that. Joining again as someone new is possible. |
 | `FULL` | Yes | No space: seats, rooms, open collections, groups of a participant, or stored answers | Tell the person. Space may take long to become free. |
 | `BUSY` | Yes | The relay has no connection left to give | Try again shortly. `join` does so by itself. |
-| `RATE_LIMITED` | Yes | Too many messages at once. What was refused is dropped. | Send less often. Send the latest value only. |
+| `RATE_LIMITED` | Yes | Too many messages, or too many bytes, at once. What was refused is dropped and not stored. | Send less often, or less. Send the latest value only. |
 | `TOO_MANY_ROOMS` | Yes | Too many rooms were opened from this network on a managed relay. `connkit serve` does not send this. | End one, or try again in a few minutes |
 | `INTERNAL` | Yes | Something went wrong on the relay, or it sent a code that this SDK does not know | Try again if `retryable` says so |
 

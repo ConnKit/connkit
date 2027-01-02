@@ -145,7 +145,9 @@ export function throttled<T>(send: (value: T) => void, ms = 100): (value: T) => 
 }
 ```
 
-If a host gets it with few messages, they are large: a room may deliver 8 MiB per second in total, counted for each recipient.
+If you get it with few messages, they are large. A participant may send 64 KiB per second, with bursts of 512 KiB, and a host 1 MiB, with bursts of 4 MiB. Also, a room may deliver 8 MiB per second in total, counted for each recipient. On a relay of your own you can [change these limits](/docs/self-hosting/limits/#change-a-limit).
+
+If an app goes on far beyond that, the relay reads its messages more slowly. `send` then returns `BACKPRESSURE`, and what was sent arrives late.
 
 ## Messages do not arrive
 

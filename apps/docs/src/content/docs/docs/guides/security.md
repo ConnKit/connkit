@@ -23,7 +23,7 @@ Put rules into the host app. A check in the participant app, such as a disabled 
 | Private and group messages go only to the recipients you chose | Encrypt them for other participants |
 | Receipt time and order of inputs are its own | Trust times from devices |
 | A participant answers a poll at most once, and a collection as often as allowed | Count answers yourself |
-| One participant sends at most 20 messages per second, with bursts of 40, and 16 KiB each | Protect the host from a flood by one device |
+| One participant sends at most 20 messages per second, with bursts of 40, of 16 KiB each, and 64 KiB per second in all, with bursts of 512 KiB | Protect the host from a flood by one device |
 | Rooms of different app IDs never mix | Check the app in each message |
 
 ## What the relay does not do

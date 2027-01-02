@@ -333,6 +333,7 @@ class Link {
       const alive = () => network.running && network.relay === relay;
       this.#peer = peer && {
         receive: (text) => void (alive() && peer.receive(text)),
+        received: (bytes) => (alive() ? peer.received(bytes) : 0),
         pong: (id) => void (alive() && peer.pong(id)),
         closed: () => void (alive() && peer.closed()),
       };

@@ -19,8 +19,8 @@ async function serve(t: TestContext, options: Partial<ServerOptions> = {}) {
     });
     return { status: response.status, body: await response.json().catch(() => undefined) as any };
   };
-  const dial = () => {
-    const socket = new WebSocket(`ws://127.0.0.1:${server.port}/v1/relay`);
+  const dial = (path = "/v1/relay") => {
+    const socket = new WebSocket(`ws://127.0.0.1:${server.port}${path}`);
     socket.on("error", () => {});
     const frames: any[] = [];
     socket.on("message", (data) => void frames.push(JSON.parse(data.toString())));
@@ -168,7 +168,7 @@ test("the total socket limit answers before the handshake", async (t) => {
 });
 
 test("a client that stops reading is cut off, others keep working and memory is returned", async (t) => {
-  const { server, enter } = await serve(t, { queues: { socketBytes: 128 * 1024 }, limits: { hostRate: { perSecond: 1e6, burst: 1e6 }, egressRate: { perSecond: 1e9, burst: 1e9 } } });
+  const { server, enter } = await serve(t, { queues: { socketBytes: 128 * 1024 }, limits: { hostRate: { perSecond: 1e6, burst: 1e6 }, hostByteRate: { perSecond: 1e9, burst: 1e9 }, egressRate: { perSecond: 1e9, burst: 1e9 } } });
   const host = await enter();
   const slow = await enter(host.code);
   const good = await enter(host.code);
@@ -194,7 +194,7 @@ test("a client that stops reading is cut off, others keep working and memory is 
 
 test("a slow client that keeps coming back never holds more than one queue", async (t) => {
   const socketBytes = 256 * 1024;
-  const { server, enter } = await serve(t, { queues: { socketBytes }, limits: { hostRate: { perSecond: 1e6, burst: 1e6 }, egressRate: { perSecond: 1e9, burst: 1e9 } } });
+  const { server, enter } = await serve(t, { queues: { socketBytes }, limits: { hostRate: { perSecond: 1e6, burst: 1e6 }, hostByteRate: { perSecond: 1e9, burst: 1e9 }, egressRate: { perSecond: 1e9, burst: 1e9 } } });
   const host = await enter();
   let slow = await enter(host.code);
   const frame = JSON.stringify({ v: 1, op: "send", to: "all", event: "x", data: "x".repeat(16_000) });
@@ -217,7 +217,7 @@ test("a slow client that keeps coming back never holds more than one queue", asy
 });
 
 test("a queue that stops draining is cut off by age, even when nothing more is sent", async (t) => {
-  const { server, enter } = await serve(t, { queues: { ageMs: 1_000, socketBytes: 60 * 2 ** 20 }, limits: { hostRate: { perSecond: 1e6, burst: 1e6 }, egressRate: { perSecond: 1e9, burst: 1e9 } } });
+  const { server, enter } = await serve(t, { queues: { ageMs: 1_000, socketBytes: 60 * 2 ** 20 }, limits: { hostRate: { perSecond: 1e6, burst: 1e6 }, hostByteRate: { perSecond: 1e9, burst: 1e9 }, egressRate: { perSecond: 1e9, burst: 1e9 } } });
   const host = await enter();
   const slow = await enter(host.code);
   slow.socket.pause();
@@ -235,6 +235,82 @@ test("a queue that stops draining is cut off by age, even when nothing more is s
   assert.equal(server.queuedBytes(), 0);
   assert.equal(server.metrics().queue.dropped.age, 1);
   slow.socket.terminate();
+});
+
+/** Sends as fast as the network takes it, whatever the answers are. */
+async function flood(socket: WebSocket, ms: number, send: () => void) {
+  const end = performance.now() + ms;
+  while (performance.now() < end && socket.readyState === WebSocket.OPEN) {
+    for (let i = 0; i < 100 && socket.bufferedAmount < 2 ** 21; i++) send();
+    await new Promise(setImmediate);
+  }
+}
+const slowly = { perSecond: 128 * 1024, burst: 512 * 1024 };
+/** What the relay may have read from one of them after a time. It can be wrong by the chunk and the frame in progress. */
+const readable = (ms: number) => slowly.burst + (4 * slowly.perSecond * ms) / 1_000 + 2 * 260 * 1024;
+
+test("a host that ignores refusals is read no faster than its limit allows, and is still heard afterwards", async (t) => {
+  const { server, post, dial } = await serve(t, { limits: { hostByteRate: slowly } });
+  const { body } = await post("/v1/apps/quiz/rooms");
+  const host = dial(body.relayUrl);
+  await host.open;
+  host.socket.send(JSON.stringify({ v: 1, op: "hello", ticket: body.ticket }));
+  while (!host.frames.length) await sleep(1);
+  const started = performance.now();
+  const frame = JSON.stringify({ v: 1, op: "send", to: "all", event: "x", data: 1, padding: "x".repeat(250_000) });
+  await flood(host.socket, 1_000, () => host.socket.send(frame));
+  const { byteLimited, rateLimited, paused } = server.metrics();
+  const allowed = readable(performance.now() - started);
+  assert.ok(byteLimited > 0 && paused > 0);
+  assert.ok((byteLimited + rateLimited) * frame.length <= allowed, `${byteLimited + rateLimited} frames`);
+  host.socket.terminate();
+  while (server.metrics().sockets > 0) await sleep(5);
+  const back = dial(body.relayUrl);
+  await back.open;
+  const again = await post(`/v1/sessions/${host.frames[0].session}/resume`, { credential: host.frames[0].resume });
+  back.socket.send(JSON.stringify({ v: 1, op: "hello", ticket: again.body.ticket }));
+  back.socket.send(JSON.stringify({ v: 1, op: "close", requestId: "c" }));
+  await back.closed;
+  assert.equal(server.relay.stats.rooms, 0);
+});
+
+test("a participant's transport pings are read no faster than its limit allows either", async (t) => {
+  const { enter } = await serve(t, { limits: { participantByteRate: slowly } });
+  const { socket } = await enter((await enter()).code);
+  let pongs = 0;
+  socket.on("pong", () => void pongs++);
+  const started = performance.now();
+  await flood(socket, 1_000, () => socket.ping("x".repeat(100)));
+  // Each counts 512 bytes more than it has.
+  assert.ok(pongs > 0 && pongs * 618 <= readable(performance.now() - started), `${pongs} pongs`);
+  socket.terminate();
+});
+
+test("a socket that is not admitted, or has said no hello, cannot go on sending", async (t) => {
+  const { server, dial } = await serve(t, { limits: { strangers: 1 } });
+  const stranger = dial();
+  await stranger.open;
+  let pongs = 0;
+  stranger.socket.on("pong", () => void pongs++);
+  const started = performance.now();
+  await flood(stranger.socket, 1_000, () => stranger.socket.ping("x".repeat(100)));
+  assert.ok(pongs * 618 < (2 + 2 * (performance.now() - started) / 1_000) * 17 * 1024 + 6 * 64 * 1024, `${pongs} pongs`); // Small ones cost 6 times their size.
+
+  // One too many. It does not care that it was refused.
+  const refused = connect(server.port, "127.0.0.1", () => refused.write("GET /v1/relay HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\n\r\n"));
+  let gone = false;
+  refused.on("error", () => {}).on("close", () => void (gone = true));
+  await new Promise((resolve) => refused.once("data", resolve));
+  const frame = Buffer.alloc(8 + 4_096); // A binary frame with a mask of zeros.
+  frame.set([0x82, 0xfe, 4_096 >> 8, 0]);
+  const refusedAt = performance.now();
+  while (!gone && performance.now() - refusedAt < 2_000) {
+    refused.write(frame);
+    await sleep(5);
+  }
+  assert.ok(gone); // It would have had 3 s to close in order.
+  assert.equal(server.metrics().sockets, 1);
+  stranger.socket.terminate();
 });
 
 test("no seat is promised that has no socket left for it", async (t) => {

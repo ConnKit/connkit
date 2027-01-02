@@ -242,6 +242,16 @@ These settle questions raised by [ADR 0001](decisions/0001-transport.md#resolve-
 - Restoring a room that the relay serves already changes nothing. A room whose deadline has passed is removed. The limit on rooms does not apply to restored ones. If another room there has the same code, that one keeps it: members of the restored room still resume, but nobody can join or take it over by code.
 - Resuming at a relay that does not have the room gives EXPIRED, which is final, and joining there gives NOT_FOUND. Whoever moves rooms has to hold such requests back, or [refuse them as retryable](#rules-fixed-in-m5), until the room has arrived.
 
+**Bytes that arrive** (added after M5)
+
+- Each member also has an allowance for the bytes of its frames, kept across reconnects like the one for their number. A frame beyond it gets RATE_LIMITED, costs nothing, and is neither stored nor passed on. `ping`, `leave` and `close` are exempt.
+- A refused frame has used the network already. So the relay counts everything that arrives on a socket, and stops reading from it while that is more than four times the rate. TCP then makes the sender wait. The gap between the two lets an app that sends too much hear RATE_LIMITED, which released clients know, instead of only getting slower.
+- Disconnecting instead would invite the client to come back with empty buffers, and would take an honest app's connection away. Pausing keeps both bounded.
+- Defaults are 1 MiB/s with a burst of 4 MiB for a host and 64 KiB/s with a burst of 512 KiB for a participant. A burst has to hold several of the largest frames in a row: 15 checkpoints, or 30 events. The rates allow 30 full states per second, and twenty events of 3 KiB. They are estimates from these uses, not results of a load test.
+- The allowance is for each participant and not for the room, since one could otherwise use up what the others need.
+- This bounds one member. It does not bound an address that takes many seats, opens many rooms or connects again and again. That needs limits per address in front of the relay.
+- These allowances, and every limit that is not a size of the protocol, are settings of a relay. Clients follow the refusals and do not know the numbers.
+
 **Limits and tenants**
 
 - An application belongs to one organization and starts closed. Its *plan* is a hard limit that the operator sets. Its *policy* is set by the owner and can only lower that.

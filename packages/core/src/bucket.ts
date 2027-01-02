@@ -29,6 +29,13 @@ export class Bucket {
     return true;
   }
 
+  /** Takes what has been used already, even if that is more than there is. Returns the milliseconds until the debt is paid. */
+  spend(cost: number): number {
+    this.#refill();
+    this.#tokens -= cost;
+    return this.#tokens >= 0 ? 0 : (-this.#tokens / this.#rate.perSecond) * 1000;
+  }
+
   #refill(): void {
     const now = this.#clock.now();
     this.#tokens = Math.min(this.#rate.burst, this.#tokens + ((now - this.#at) / 1000) * this.#rate.perSecond);

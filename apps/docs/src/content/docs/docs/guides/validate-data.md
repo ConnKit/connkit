@@ -57,7 +57,7 @@ Validators run synchronously. An `async` function does not work, because its pro
 
 ## What to check
 
-The relay limits one message to 16 KiB of JSON and a participant to 20 messages per second. Everything else is up to you.
+The relay limits one message to 16 KiB of JSON and a participant to 20 messages and 64 KiB per second. Everything else is up to you.
 
 | Value | Check |
 | --- | --- |

@@ -46,6 +46,7 @@ test("bad arguments explain themselves and exit 1", async () => {
     [["serve", ".", "--port", "99999"], /Not a port/], [["serve", ".", "--address", "10.0.0.1"], /--lan/],
     [["serve", ".", "--lan", "--address", "no/pe"], /Not an IPv4/], [["serve", ".", "--cert", "x"], /belong together/],
     [["serve", ".", "--cert", "/none", "--key", "/none"], /Cannot read/], [["serve", ".", "--data", "/nonexistent-folder/x.db"], /Cannot keep rooms/], [["serve", ".", "--bogus"], /--bogus/],
+    [["serve", ".", "--limit", "rooms"], /<name>=<value>/], [["serve", ".", "--limit", "rooms=0"], /rooms=0: expected a whole number from 1 to 1000000/],
   ] as const) {
     const { code, err } = await run(...args);
     assert.equal(code, 1);
@@ -75,6 +76,16 @@ test("serves locally by default, to the network only with --lan, and stops on SI
   assert.equal((await created.json() as any).joinOrigin, `http://10.1.2.3:${lan.port}`);
   if (process.platform === "linux") assert.equal((await fetch(`http://${elsewhere}:${lan.port}/join/`)).status, 200);
   assert.equal(await lan.stop(), 0);
+});
+
+test("a limit given on the command line holds", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "connkit-limit-"));
+  t.after(() => rm(dir, { recursive: true }));
+  const served = await start(dir, "--limit", "rooms=1", "--limit", "connections=50", "--limit", "sockets=40");
+  t.after(served.stop); // Also if something below fails.
+  const create = async () => (await fetch(`http://127.0.0.1:${served.port}/v1/apps/quiz/rooms`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).json() as any;
+  assert.ok((await create()).ticket);
+  assert.equal((await create()).code, "FULL");
 });
 
 test("with a certificate everything goes over HTTPS and WSS", { skip: !openssl && "needs openssl" }, async (t) => {

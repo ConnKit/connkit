@@ -53,7 +53,7 @@ If the connection is lost before the answer, the request may have been carried o
 | `VERSION_UNSUPPORTED` | `v` is missing or not `1` |
 | `UNKNOWN_OP` | No such operation |
 | `FORBIDDEN` | Your role may not do this |
-| `RATE_LIMITED` | Over the [rate](/docs/protocol/limits/#rates). The frame was ignored. |
+| `RATE_LIMITED` | Over one of the [rates](/docs/protocol/limits/#rates), of frames or of bytes. The frame was ignored. |
 | `NOT_SAVED` | The relay could not store the change, so it did not happen. Try again. Only for what has to be stored: groups, kicking, snapshots, recovery codes and collections. |
 
 The tables below name only further ones.
